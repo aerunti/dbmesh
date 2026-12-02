@@ -55,4 +55,6 @@ First executable DBMesh release.
   by `compact` and counted in `outbox-status`/`status`;
 - configurable alerts for outbox backlog/dead/needs-review, feed lag and feed
   expiry, exposed in `/v1/metrics` and `status` with structured alert logs;
+- `local-write` applying the local record and the outbox enqueue in one SQLite
+  transaction, with duplicate replay, conflict detection and rollback;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

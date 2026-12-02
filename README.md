@@ -28,6 +28,7 @@ published datasets with a declared schema and declared operations.
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
 | Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired`/`needs_review` |
+| Local write | record change + outbox enqueue in one SQLite transaction, with replay/conflict semantics |
 | Outbox | lease, backoff retry, dead-letter, per-event signature |
 | Manifest | HMAC-SHA256/Ed25519 signature and consumer verification |
 | Batches | SHA-256 checksum on snapshot/change batches, verified by the consumer |
@@ -211,6 +212,7 @@ bash tests/consumer-tools-e2e.sh /path/to/seedc
 bash tests/structured-logs-e2e.sh /path/to/seedc
 bash tests/offline-status-e2e.sh /path/to/seedc
 bash tests/alerts-e2e.sh /path/to/seedc
+bash tests/local-write-e2e.sh /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -241,6 +243,7 @@ pwsh -File tests/consumer-tools-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/structured-logs-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/offline-status-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/alerts-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/local-write-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 

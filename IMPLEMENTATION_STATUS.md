@@ -53,6 +53,9 @@
 - configurable alerts (`alert_outbox_pending`, `alert_outbox_dead`,
   `alert_outbox_needs_review`, `alert_lag`, `alert_feed_expiry_seconds`) exposed
   in `/v1/metrics` and `status`, with structured alert log lines;
+- `local-write` applying the local record and outbox enqueue in one SQLite
+  transaction, with duplicate replay, event-id conflict and rollback failure
+  semantics;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -195,7 +198,10 @@
   (not sent);
 - `tests/alerts-e2e.sh` and `.ps1` — lag/feed-expiry before sync, outbox pending,
   dead (expired), needs_review and provider `/v1/metrics` alerts, each
-  triggering and clearing, plus the structured alert log line.
+  triggering and clearing, plus the structured alert log line;
+- `tests/local-write-e2e.sh` and `.ps1` — atomic commit, duplicate replay,
+  event-id conflict, invalid payload, forced outbox failure rolling back the
+  record, update/delete and replay after flush.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -225,6 +231,7 @@ pwsh -File tests/consumer-tools-e2e.ps1     => ok
 pwsh -File tests/structured-logs-e2e.ps1    => ok
 pwsh -File tests/offline-status-e2e.ps1     => ok
 pwsh -File tests/alerts-e2e.ps1             => ok
+pwsh -File tests/local-write-e2e.ps1        => ok
 ```
 
 ### Linux
@@ -253,6 +260,21 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Atomic local write
+
+```text
+bash tests/local-write-e2e.sh /root/seedlang/.build/seedc
+=> ok (local write)
+
+pwsh -File tests/local-write-e2e.ps1
+=> ok
+```
+
+`local-write` commits the record change and the outbox row together. A forced
+outbox insert failure rolls the record back, replay with the same event id is a
+no-op duplicate, and the same id with a different payload fails with
+`EVENT_ID_CONFLICT`.
 
 ### Alerts
 
@@ -406,8 +428,7 @@ bash tests/mariadb-e2e.sh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
 - read-only SQL over published views (FR-11/FR-13);
-- grant value limits (FR-31), contingency audit (FR-32) and local record+outbox
-  transaction (FR-33);
+- grant value limits (FR-31) and contingency audit (FR-32);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.

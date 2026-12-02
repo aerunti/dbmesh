@@ -1470,7 +1470,9 @@ route, status, latency, dataset and operation id. Outbox rows expose
 `expired` before flush, while provider-rejected events become terminal
 `needs_review` rows that `compact` preserves. Configurable thresholds alert on
 outbox backlog/dead/needs-review, feed lag and feed expiry; active alerts are
-reported in `/v1/metrics` and `status` and logged as JSON lines. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+reported in `/v1/metrics` and `status` and logged as JSON lines. The
+`local-write` command commits the local record change and the outbox enqueue in
+one SQLite transaction; replay is idempotent and failures roll both back. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

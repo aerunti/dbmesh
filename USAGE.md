@@ -292,6 +292,7 @@ operate PORT TOKEN BODY  POST /v1/operations
 grant-issue PORT TOKEN GRANT_ID
 outbox-add SINK ID
 outbox-add-ttl SINK ID TTL_MS
+local-write SINK BODY
 outbox-pending SINK
 outbox-status SINK
 outbox-show SINK
@@ -473,6 +474,28 @@ Expired rows are terminal (`dead` + `GRANT_EXPIRED`) and are not sent by
 `outbox-flush`. Provider-rejected events become `needs_review` (not `dead`) and
 are never removed by `compact`, so the local record survives for review;
 `outbox-status` and `status` both include a `needs_review` count.
+
+### 3.7.1 Atomic local write
+
+`local-write` applies a local record change and enqueues the matching outbox
+event in the same SQLite transaction:
+
+```sh
+./out/dbmesh local-write sink.db '{
+  "event_id":"e1","type":"item.create",
+  "payload":"{\"id\":1,\"name\":\"alpha\",\"price\":\"10.00\"}"}'
+```
+
+- `payload` is a JSON **string** in the same canonical form used by the outbox;
+- `item.create`/`item.update` upsert `items_sync`; `item.delete` removes it;
+- the event and the local row commit together or not at all;
+- replaying the same `event_id` with the same payload returns
+  `{"status":"duplicate"}` and changes nothing;
+- the same `event_id` with a different payload fails with
+  `EVENT_ID_CONFLICT` and rolls back;
+- a local write or outbox insert failure returns
+  `{"status":"error","error":"LOCAL_WRITE|OUTBOX|..."}` and exits `1`,
+  leaving neither the row nor the outbox entry.
 
 ### 3.8 Registry
 

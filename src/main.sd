@@ -6403,6 +6403,157 @@ fn dbmesh_outbox_claim_cmd(sink_path: string, lease_ms: int) {
   sqlite_close(db);
 }
 
+fn dbmesh_local_write_error(code: string, message: string) -> bool {
+  print("{\"status\":\"error\",\"error\":" + dbmesh_json_quote(code) +
+        ",\"message\":" + dbmesh_json_quote(message) + "}");
+  return false;
+}
+
+fn dbmesh_local_write(sink_path: string, body: string) -> bool {
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let event_idx = json_object_get(ref doc, 0, "event_id");
+  let type_idx = json_object_get(ref doc, 0, "type");
+  let payload_idx = json_object_get(ref doc, 0, "payload");
+  if event_idx < 0 || type_idx < 0 || payload_idx < 0 {
+    return dbmesh_local_write_error("BAD_REQUEST",
+        "event_id, type and payload are required");
+  }
+  if json_kind(ref doc, payload_idx) != 4 {
+    return dbmesh_local_write_error("BAD_REQUEST",
+        "payload must be a JSON string");
+  }
+  let event_id = json_string(ref doc, event_idx);
+  let event_type = json_string(ref doc, type_idx);
+  let payload = json_string(ref doc, payload_idx);
+  if event_id == "" || event_type == "" {
+    return dbmesh_local_write_error("BAD_REQUEST",
+        "event_id and type must not be empty");
+  }
+  let pdoc = json_new();
+  json_parse_into(ref pdoc, payload);
+  let id_idx = json_object_get(ref pdoc, 0, "id");
+  if id_idx < 0 || json_kind(ref pdoc, id_idx) != 3 {
+    return dbmesh_local_write_error("BAD_REQUEST",
+        "payload.id must be an integer");
+  }
+  let id = json_int(ref pdoc, id_idx);
+  let kind = "";
+  if event_type == "item.create" || event_type == "item.update" {
+    let name_idx = json_object_get(ref pdoc, 0, "name");
+    let price_idx = json_object_get(ref pdoc, 0, "price");
+    if name_idx < 0 || price_idx < 0 {
+      return dbmesh_local_write_error("BAD_REQUEST",
+          "payload.name and payload.price are required");
+    }
+    kind = "upsert";
+  } else if event_type == "item.delete" {
+    kind = "delete";
+  } else {
+    return dbmesh_local_write_error("UNSUPPORTED_OPERATION",
+        "unsupported type " + event_type);
+  }
+
+  let db = dbmesh_sink_open(sink_path);
+  if db == 0 { return dbmesh_local_write_error("SINK", "cannot open sink"); }
+  let begun = sqlite_exec(db, "begin immediate");
+  if !db_result_ok(ref begun) {
+    sqlite_close(db);
+    return dbmesh_local_write_error("SINK", db_result_error(ref begun));
+  }
+  let dup_params = List[DbValue]();
+  push(ref dup_params, db_text(event_id));
+  let existing = sqlite_run(db,
+      "select payload from dbmesh_outbox where event_id = ?", dup_params);
+  if !db_result_ok(ref existing) {
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    return dbmesh_local_write_error("SINK", db_result_error(ref existing));
+  }
+  if db_result_row_count(ref existing) > 0 {
+    let stored = db_as_text(db_result_value(ref existing, 0, 0));
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    if stored != payload {
+      return dbmesh_local_write_error("EVENT_ID_CONFLICT",
+          "event_id was already used with a different payload");
+    }
+    print("{\"status\":\"duplicate\",\"event_id\":" +
+          dbmesh_json_quote(event_id) + "}");
+    return true;
+  }
+
+  let version = 0;
+  let version_idx = json_object_get(ref pdoc, 0, "version");
+  if version_idx >= 0 && json_kind(ref pdoc, version_idx) == 3 {
+    version = json_int(ref pdoc, version_idx);
+  } else {
+    let next = sqlite_query(db,
+        "select coalesce(max(version), 0) + 1 from items_sync");
+    if db_result_ok(ref next) && db_result_row_count(ref next) > 0 {
+      version = db_as_int(db_result_value(ref next, 0, 0));
+    }
+    if version < 1 { version = 1; }
+  }
+
+  if kind == "delete" {
+    let params = List[DbValue]();
+    push(ref params, db_int(id));
+    let applied = sqlite_run(db, "delete from items_sync where id = ?",
+                             params);
+    if !db_result_ok(ref applied) || applied.affected == 0 {
+      let message = "row not found";
+      if !db_result_ok(ref applied) { message = db_result_error(ref applied); }
+      let ignored = sqlite_exec(db, "rollback");
+      sqlite_close(db);
+      return dbmesh_local_write_error("NOT_FOUND", message);
+    }
+  } else {
+    let params = List[DbValue]();
+    push(ref params, db_int(id));
+    push(ref params, db_text(json_string(ref pdoc,
+        json_object_get(ref pdoc, 0, "name"))));
+    push(ref params, db_text(json_string(ref pdoc,
+        json_object_get(ref pdoc, 0, "price"))));
+    push(ref params, db_int(version));
+    let applied = sqlite_run(db,
+        "insert into items_sync (id, name, price, version) values (?, ?, ?, ?) on conflict(id) do update set name = excluded.name, price = excluded.price, version = excluded.version",
+        params);
+    if !db_result_ok(ref applied) {
+      let ignored = sqlite_exec(db, "rollback");
+      sqlite_close(db);
+      return dbmesh_local_write_error("LOCAL_WRITE", db_result_error(ref applied));
+    }
+  }
+
+  let out_params = List[DbValue]();
+  push(ref out_params, db_text(event_id));
+  push(ref out_params, db_text(event_id));
+  push(ref out_params, db_text(payload));
+  push(ref out_params, db_text(event_type));
+  push(ref out_params, db_text("pending"));
+  push(ref out_params, db_int(0));
+  let queued = sqlite_run(db,
+      "insert into dbmesh_outbox (event_id, idempotency_key, payload, event_type, status, attempts) values (?, ?, ?, ?, ?, ?)",
+      out_params);
+  if !db_result_ok(ref queued) {
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    return dbmesh_local_write_error("OUTBOX", db_result_error(ref queued));
+  }
+  let committed = sqlite_exec(db, "commit");
+  if !db_result_ok(ref committed) {
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    return dbmesh_local_write_error("COMMIT", db_result_error(ref committed));
+  }
+  sqlite_close(db);
+  print("{\"status\":\"applied\",\"event_id\":" +
+        dbmesh_json_quote(event_id) + ",\"version\":" + str(version) +
+        "}");
+  return true;
+}
+
 fn dbmesh_outbox_add_deadline(sink_path: string, event_id: string,
                               deadline_ms: int) {
   let db = dbmesh_sink_open(sink_path);
@@ -6759,7 +6910,7 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
 fn main() {
   let argv = args();
   if len(argv) < 1 {
-    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
+    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | local-write SINK BODY | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
     return;
   }
   let command = get(ref argv, 0);
@@ -6833,6 +6984,10 @@ fn main() {
     let token = dbmesh_pos(argv, 2, "");
     let body = dbmesh_pos(argv, 3, "{}");
     dbmesh_outbox_post(int(port_text), token, body);
+  } else if command == "local-write" {
+    let ok = dbmesh_local_write(dbmesh_pos(argv, 1, ""),
+                                dbmesh_pos(argv, 2, "{}"));
+    if !ok { exit(1); }
   } else if command == "outbox-add-ttl" {
     dbmesh_outbox_add_ttl(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""),
                           int(dbmesh_pos(argv, 3, "0")));
