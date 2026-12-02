@@ -31,6 +31,12 @@ registry and daemon.
 | `require_event_signature` | `false` | require signatures on online batches too |
 | `require_manifest_signature` | `false` | consumer requires a signed manifest |
 | `require_batch_checksum` | `false` | consumer requires snapshot/change checksums |
+| `oidc_issuer` | empty | expected JWT `iss` |
+| `oidc_audience` | empty | expected JWT `aud` (string or array member) |
+| `oidc_public_key_file` | empty | RS256 public key PEM |
+| `oidc_jwks_file` | empty | JWKS JSON file with an RSA key |
+| `oidc_hmac_secret` | empty | HS256 shared secret |
+| `oidc_clock_skew_seconds` | `60` | leeway for `exp`/`nbf`/`iat` |
 | `outbox_max_attempts` | `5` | attempts before dead-letter |
 | `outbox_batch_limit` | `100` | events per claim |
 | `outbox_lease_ms` | `30000` | lease duration |
@@ -205,6 +211,29 @@ Generate a pair from a 32-byte seed and `ed25519-pub`:
 SEED=$(openssl rand -hex 32)
 ./out/dbmesh ed25519-pub "$SEED"
 ```
+
+### 1.10 OIDC
+
+The provider accepts the API key or a bearer JWT. OIDC is active when
+`oidc_issuer`, `oidc_audience` and one key source are configured:
+
+```ini
+# HS256
+oidc_issuer=https://issuer.example
+oidc_audience=dbmesh
+oidc_hmac_secret=shared-secret
+
+# or RS256 with a PEM public key
+oidc_public_key_file=/etc/dbmesh/oidc.pem
+
+# or RS256 with a JWKS document mounted locally
+oidc_jwks_file=/etc/dbmesh/jwks.json
+```
+
+The JWT must have the configured `iss`, an `aud` that matches (string or array
+member), a future `exp`, and a valid `nbf`/`iat` when present. `HS256` uses the
+shared secret; `RS256` uses the PEM key or the first RSA key in the JWKS file.
+The same bearer value is also accepted from `X-DBMesh-Key`.
 
 ## 2. CLI
 
@@ -519,6 +548,7 @@ does not drop old sink columns.
 | `GRANT_EXPIRED` | grant window expired; issue another |
 | `EVENT_SIGNATURE_INVALID` | wrong event signature or key |
 | `MANIFEST_SIGNATURE_INVALID` | wrong manifest key or tampered manifest |
+| 401 with a JWT | wrong issuer/audience, expired token or signature mismatch |
 | `BATCH_CHECKSUM_INVALID` | corrupted snapshot/change body |
 | `PAGE_TOO_LARGE` | raise `page_max_bytes`/`response_max_bytes` |
 | `sync ok` but no rows | check `dump-config` and `schema_version` |

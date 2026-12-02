@@ -16,6 +16,7 @@ import "../../libs/time/src/time.sd";
 import "../../libs/fs/src/fs.sd";
 import "../../libs/crypto/src/crypto.sd";
 import "../../libs/ed25519/src/ed25519.sd";
+import "../../libs/jwt/src/jwt.sd";
 
 const DBMESH_PAGE_SIZE = 100;
 
@@ -24,6 +25,9 @@ let g_rate_counts = List[int]();
 let g_rate_windows = List[int]();
 let g_rate_remaining = 0;
 let g_rate_reset_ms = 0;
+
+let g_oidc_pem = "";
+let g_oidc_jwks = "";
 
 let g_metrics_start_ms = 0;
 let g_metrics_requests = 0;
@@ -114,6 +118,12 @@ struct SourceConfig {
   require_event_signature: bool;
   require_manifest_signature: bool;
   require_batch_checksum: bool;
+  oidc_issuer: string;
+  oidc_audience: string;
+  oidc_public_key_file: string;
+  oidc_jwks_file: string;
+  oidc_hmac_secret: string;
+  oidc_clock_skew_seconds: int;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -162,6 +172,9 @@ fn dbmesh_config_default() -> SourceConfig {
                         require_event_signature: false,
                         require_manifest_signature: false,
                         require_batch_checksum: false,
+                        oidc_issuer: "", oidc_audience: "",
+                        oidc_public_key_file: "", oidc_jwks_file: "",
+                        oidc_hmac_secret: "", oidc_clock_skew_seconds: 60,
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -213,6 +226,14 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   }
   else if key == "require_batch_checksum" {
     cfg.require_batch_checksum = value == "1" || value == "true";
+  }
+  else if key == "oidc_issuer" { cfg.oidc_issuer = value; }
+  else if key == "oidc_audience" { cfg.oidc_audience = value; }
+  else if key == "oidc_public_key_file" { cfg.oidc_public_key_file = value; }
+  else if key == "oidc_jwks_file" { cfg.oidc_jwks_file = value; }
+  else if key == "oidc_hmac_secret" { cfg.oidc_hmac_secret = value; }
+  else if key == "oidc_clock_skew_seconds" {
+    cfg.oidc_clock_skew_seconds = int(value);
   }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
@@ -3322,11 +3343,132 @@ fn dbmesh_authorized(headers: string, token: string) -> bool {
   return http_header_value(headers, "x-dbmesh-key") == token;
 }
 
+fn dbmesh_bearer(headers: string) -> string {
+  let auth = http_header_value(headers, "authorization");
+  if text_starts_with(auth, "Bearer ") { return auth[7..len(auth)]; }
+  return "";
+}
+
+fn dbmesh_oidc_enabled(cfg: SourceConfig) -> bool {
+  if cfg.oidc_issuer == "" || cfg.oidc_audience == "" { return false; }
+  if cfg.oidc_public_key_file != "" { return true; }
+  if cfg.oidc_jwks_file != "" { return true; }
+  return cfg.oidc_hmac_secret != "";
+}
+
+fn dbmesh_oidc_prepare(cfg: SourceConfig) {
+  g_oidc_pem = "";
+  g_oidc_jwks = "";
+  if cfg.oidc_public_key_file != "" {
+    g_oidc_pem = fs_read_text(cfg.oidc_public_key_file);
+  }
+  if cfg.oidc_jwks_file != "" {
+    g_oidc_jwks = fs_read_text(cfg.oidc_jwks_file);
+  }
+}
+
+fn dbmesh_oidc_jwks_der() -> bytes {
+  let empty = buffer(0);
+  if g_oidc_jwks == "" { return empty; }
+  let doc = json_new();
+  json_parse_into(ref doc, g_oidc_jwks);
+  let keys = json_object_get(ref doc, 0, "keys");
+  if keys < 0 { return empty; }
+  let i = 0;
+  while i < json_array_len(ref doc, keys) {
+    let key = json_array_at(ref doc, keys, i);
+    let kty = json_object_get(ref doc, key, "kty");
+    if kty >= 0 && json_string(ref doc, kty) == "RSA" {
+      let n_idx = json_object_get(ref doc, key, "n");
+      let e_idx = json_object_get(ref doc, key, "e");
+      if n_idx >= 0 && e_idx >= 0 {
+        return jwt_rsa_public_der_from_jwk(json_string(ref doc, n_idx),
+                                           json_string(ref doc, e_idx));
+      }
+    }
+    i = i + 1;
+  }
+  return empty;
+}
+
+fn dbmesh_oidc_int_claim(ref doc: JsonDoc, name: string) -> int {
+  let idx = json_object_get(ref doc, 0, name);
+  if idx < 0 || json_kind(ref doc, idx) != 3 { return -1; }
+  return json_int(ref doc, idx);
+}
+
+fn dbmesh_oidc_aud_ok(ref doc: JsonDoc, want: string) -> bool {
+  let idx = json_object_get(ref doc, 0, "aud");
+  if idx < 0 { return false; }
+  let kind = json_kind(ref doc, idx);
+  if kind == 4 { return json_string(ref doc, idx) == want; }
+  if kind == 5 {
+    let i = 0;
+    while i < json_array_len(ref doc, idx) {
+      if json_string(ref doc, json_array_at(ref doc, idx, i)) == want {
+        return true;
+      }
+      i = i + 1;
+    }
+  }
+  return false;
+}
+
+fn dbmesh_oidc_verify(cfg: SourceConfig, token: string) -> bool {
+  let header = "";
+  let payload = "";
+  let signature = "";
+  if !jwt_split(token, ref header, ref payload, ref signature) { return false; }
+  let hdoc = json_new();
+  json_parse_into(ref hdoc, jwt_decode_text(header));
+  let alg_idx = json_object_get(ref hdoc, 0, "alg");
+  if alg_idx < 0 || json_kind(ref hdoc, alg_idx) != 4 { return false; }
+  let alg = json_string(ref hdoc, alg_idx);
+  let signed = false;
+  if alg == "HS256" && cfg.oidc_hmac_secret != "" {
+    signed = jwt_verify_hs256(token, cfg.oidc_hmac_secret);
+  } else if alg == "RS256" {
+    let der = buffer(0);
+    if g_oidc_pem != "" {
+      der = jwt_rsa_public_der(g_oidc_pem);
+    } else if g_oidc_jwks != "" {
+      der = dbmesh_oidc_jwks_der();
+    }
+    if len(der) > 0 { signed = jwt_verify_rs256(token, der); }
+  }
+  if !signed { return false; }
+
+  let pdoc = json_new();
+  json_parse_into(ref pdoc, jwt_decode_text(payload));
+  let iss_idx = json_object_get(ref pdoc, 0, "iss");
+  if iss_idx < 0 || json_kind(ref pdoc, iss_idx) != 4 { return false; }
+  if json_string(ref pdoc, iss_idx) != cfg.oidc_issuer { return false; }
+  if !dbmesh_oidc_aud_ok(ref pdoc, cfg.oidc_audience) { return false; }
+  let now = dbmesh_wall_ms() / 1000;
+  let skew = cfg.oidc_clock_skew_seconds;
+  if skew < 0 { skew = 0; }
+  let exp = dbmesh_oidc_int_claim(ref pdoc, "exp");
+  if exp < 0 || now > exp + skew { return false; }
+  let nbf = dbmesh_oidc_int_claim(ref pdoc, "nbf");
+  if nbf >= 0 && nbf > now + skew { return false; }
+  let iat = dbmesh_oidc_int_claim(ref pdoc, "iat");
+  if iat >= 0 && iat > now + skew { return false; }
+  return true;
+}
+
+fn dbmesh_authenticated(cfg: SourceConfig, headers: string) -> bool {
+  if dbmesh_authorized(headers, cfg.token) { return true; }
+  if !dbmesh_oidc_enabled(cfg) { return false; }
+  let bearer = dbmesh_bearer(headers);
+  if bearer == "" { bearer = http_header_value(headers, "x-dbmesh-key"); }
+  if text_find(bearer, ".") < 0 { return false; }
+  return dbmesh_oidc_verify(cfg, bearer);
+}
+
 // Public datasets allow anonymous reads; writes and metrics stay authenticated.
-fn dbmesh_read_authorized(cfg: SourceConfig, headers: string,
-                          token: string) -> bool {
+fn dbmesh_read_authorized(cfg: SourceConfig, headers: string) -> bool {
   if cfg.access == "public" { return true; }
-  return dbmesh_authorized(headers, token);
+  return dbmesh_authenticated(cfg, headers);
 }
 
 fn dbmesh_dataset_route(path: string, dataset: string) -> string {
@@ -3404,7 +3546,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     if dbmesh_contains(ready, "\"not_ready\"") { status = 503; }
     response = dbmesh_json_response(status, "OK", ready);
   } else if request.method == "GET" && path == "/v1/metrics" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_json_response(200, "OK",
@@ -3464,7 +3606,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     }
     response = dbmesh_json_response(200, "OK", manifest);
   } else if request.method == "GET" && dataset_route == "schema" {
-    if !dbmesh_read_authorized(cfg, request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_json_response(200, "OK",
@@ -3475,7 +3617,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
           ",\"columns\":" + dbmesh_schema_columns_json(cfg) + "}");
     }
   } else if request.method == "GET" && dataset_route == "snapshot" {
-    if !dbmesh_read_authorized(cfg, request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       let snapshot_status = dbmesh_write_snapshot(ref socket, cfg, query,
@@ -3485,26 +3627,26 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
       return;
     }
   } else if request.method == "GET" && dataset_route == "changes" {
-    if !dbmesh_read_authorized(cfg, request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_changes(cfg, query);
     }
   } else if request.method == "POST" && path == "/v1/echo" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_json_response(200, "OK",
           "{\"echo\":" + dbmesh_json_quote(request.body) + "}");
     }
   } else if request.method == "POST" && path == "/v1/query" {
-    if !dbmesh_read_authorized(cfg, request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_query(cfg, request.body);
     }
   } else if request.method == "POST" && path == "/v1/outbox" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
@@ -3520,7 +3662,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
           "outbox writes are not available for this source");
     }
   } else if request.method == "POST" && path == "/v1/operations" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
@@ -3540,7 +3682,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
           "operations are not available for this source");
     }
   } else if request.method == "POST" && path == "/v1/offline-grants" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
     } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
@@ -4725,6 +4867,7 @@ fn dbmesh_probe_table(cfg: SourceConfig) -> bool {
 
 fn dbmesh_serve(config_path: string) {
   let cfg = dbmesh_config_load(config_path);
+  dbmesh_oidc_prepare(cfg);
   if !dbmesh_schema_valid(cfg) {
     print("dbmesh: invalid schema_columns configuration");
     return;

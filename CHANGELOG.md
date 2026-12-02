@@ -40,4 +40,6 @@ First executable DBMesh release.
   under rate limit, while writes and metrics stay authenticated;
 - SHA-256 checksums on snapshot/change batches and consumer verification, with
   `require_batch_checksum` to require them;
+- OIDC bearer JWTs alongside the API key: HS256, RS256 with a PEM public key or
+  a JWKS RSA key, validating issuer, audience, expiry and signature;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

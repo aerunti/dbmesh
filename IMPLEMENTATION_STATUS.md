@@ -37,6 +37,8 @@
 - `dbmesh/manifest/v1` with the `items` dataset and configured generic
   datasets;
 - Bearer/API-key auth; `access=public` allows anonymous reads under rate limit;
+- OIDC JWT auth alongside the API key: HS256, RS256 with a PEM public key or a
+  JWKS RSA key, validating issuer, audience, expiry and signature;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -159,7 +161,10 @@
   write/metrics 401 and closed authenticated datasets;
 - `tests/checksum-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — batch checksum
   covers the body, corrupted snapshot rejected, `require_batch_checksum`, and
-  backward-compatible batches without checksum.
+  backward-compatible batches without checksum;
+- `tests/oidc-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — API key and OIDC
+  JWT paths, HS256/RS256 PEM/JWKS, array audience, expired token, wrong
+  issuer/audience, tampered signature and JWT-authenticated write.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -183,6 +188,7 @@ pwsh -File tests/generic-write-e2e.ps1      => ok
 pwsh -File tests/manifest-signature-e2e.ps1 => ok
 pwsh -File tests/public-read-e2e.ps1        => ok
 pwsh -File tests/checksum-e2e.ps1           => ok
+pwsh -File tests/oidc-e2e.ps1               => ok
 ```
 
 ### Linux
@@ -211,6 +217,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### OIDC
+
+```text
+bash tests/oidc-e2e.sh sqlite   => ok (sqlite oidc)
+bash tests/oidc-e2e.sh postgres => ok (postgres oidc)
+bash tests/oidc-e2e.sh mysql    => ok (mysql oidc)
+pwsh -File tests/oidc-e2e.ps1   => ok
+```
+
+The provider accepts `Authorization: Bearer <API key>` or a JWT signed with
+HS256 (shared secret), RS256 (PEM public key) or RS256 (JWKS file). It rejects
+expired tokens, wrong issuer/audience and tampered signatures with 401, and
+accepts JWT-authenticated writes.
 
 ### Batch checksums
 
@@ -275,7 +295,7 @@ bash tests/mariadb-e2e.sh
 ### DBMesh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
-- OIDC and row/column policies (FR-07/FR-09);
+- row/column policies (FR-09);
 - read-only SQL over published views (FR-11/FR-13);
 - grant value limits (FR-31), contingency audit (FR-32), local record+outbox
   transaction (FR-33), `needs_review` (FR-36) and full offline statuses

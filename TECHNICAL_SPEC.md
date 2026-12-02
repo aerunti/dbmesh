@@ -1456,7 +1456,9 @@ the consumer verifies the signature in `sync-config` and can require a signature
 manifest/schema/snapshot/changes/query under rate limit; writes, grants and
 metrics remain authenticated. Snapshot and change batches carry a SHA-256
 checksum covering the body; the consumer verifies it and can require it with
-`require_batch_checksum`. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+`require_batch_checksum`. OIDC bearer JWTs are accepted alongside the API key:
+HS256 with a shared secret, RS256 with a PEM public key or a JWKS RSA key, with
+`iss`, `aud`, `exp` and signature validation. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

@@ -21,7 +21,7 @@ published datasets with a declared schema and declared operations.
 | Sources | SQLite, PostgreSQL, MySQL, MariaDB |
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transport | HTTP/1.1, chunked snapshot >10 MiB, HTTPS/mTLS at the terminator |
-| Authentication | Bearer token / `X-DBMesh-Key`; `access=public` allows anonymous reads under rate limit |
+| Authentication | Bearer API key / `X-DBMesh-Key`, OIDC JWT (HS256/RS256, PEM or JWKS); `access=public` allows anonymous reads under rate limit |
 | Reading | signed manifest, schema, paginated snapshot, CDC change feed, read-only query |
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
@@ -197,6 +197,9 @@ bash tests/public-read-e2e.sh mysql /path/to/seedc
 bash tests/checksum-e2e.sh sqlite /path/to/seedc
 bash tests/checksum-e2e.sh postgres /path/to/seedc
 bash tests/checksum-e2e.sh mysql /path/to/seedc
+bash tests/oidc-e2e.sh sqlite /path/to/seedc
+bash tests/oidc-e2e.sh postgres /path/to/seedc
+bash tests/oidc-e2e.sh mysql /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -221,6 +224,7 @@ pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/public-read-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/checksum-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/oidc-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 
@@ -246,7 +250,10 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
   when present and can require it with `require_batch_checksum=1`.
 - `access=public` only opens anonymous reads (manifest, discovery, schema,
   snapshot, changes, query); writes, grants, outbox and metrics still require a
-  token. OIDC and row/column policies do not exist yet.
+  token.
+- OIDC validates issuer, audience, expiry and signature (HS256 with a shared
+  secret, RS256 with a PEM public key or a JWKS key file); row/column policies
+  do not exist yet.
 - Old cursors (based on `version`) are migrated with a fresh snapshot when they
   are ahead of the change-log sequence.
 - Federation is read-only and does no sharding/rebalancing.
