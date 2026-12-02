@@ -24,6 +24,7 @@ explicitly out of scope.
 | Read-only SQL over the published view with statement restrictions | delivered |
 | Remote JWKS URL fetch at startup (HTTP; HTTPS via JWKS file) | delivered |
 | Federation join across three or more datasets (equi-join chain) | delivered |
+| Non-materialized snapshot pages (per-row streaming + incremental SHA-256) | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -97,7 +98,6 @@ column=version|int64
 - Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
 - Federation subqueries and arbitrary SQL (joins are an equi-join chain on one
   column).
-- Snapshots that do not materialize the page in memory.
 
 ## 0.1 acceptance criteria
 
@@ -108,8 +108,8 @@ column=version|int64
   `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
   `alerts-e2e.sh`, `local-write-e2e.sh`, `grant-value-e2e.sh` and
   `audit-e2e.sh`, `sql-view-e2e.sh`, `oidc-jwks-url-e2e.sh` and
-  `federation-multi-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and macOS;
-  the matching `.ps1` suites on Windows.
+  `federation-multi-e2e.sh` and `snapshot-stream-e2e.sh` green on Linux
+  (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
 

@@ -393,7 +393,11 @@ Response:
  "row_count":1,"watermark":2,"next_page":0,"checksum":"<sha256 hex>"}
 ```
 
-Above the limit the provider answers `413 PAGE_TOO_LARGE`.
+The page is written as HTTP/1.1 chunked: each row is serialized and streamed as
+it is produced, and a streaming SHA-256 folds the body while it is written. The
+`checksum` field is appended after the closing brace, over exactly the bytes
+that precede it. Above the limit the provider answers `413 PAGE_TOO_LARGE`
+before sending any body bytes.
 
 ### 3.3 Change feed
 

@@ -22,7 +22,7 @@ published datasets with a declared schema and declared operations.
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transport | HTTP/1.1, chunked snapshot >10 MiB, HTTPS/mTLS at the terminator |
 | Authentication | Bearer API key / `X-DBMesh-Key`, OIDC JWT (HS256/RS256, PEM, JWKS file or HTTP JWKS URL); `access=public` allows anonymous reads under rate limit |
-| Reading | signed manifest, schema, paginated snapshot, CDC change feed, read-only query and restricted SQL over the published view |
+| Reading | signed manifest, schema, paginated snapshot (streamed per row), CDC change feed, read-only query and restricted SQL over the published view |
 | Policies | per-dataset column allowlist and tenant row filter on every read path |
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
@@ -185,6 +185,7 @@ Each feature has its own E2E suite under `tests/`. The main ones:
 ```sh
 bash tests/e2e.sh /path/to/seedc
 bash tests/stream-e2e.sh /path/to/seedc
+bash tests/snapshot-stream-e2e.sh /path/to/seedc
 bash tests/cdc-e2e.sh sqlite /path/to/seedc
 bash tests/cdc-e2e.sh postgres /path/to/seedc
 bash tests/cdc-e2e.sh mysql /path/to/seedc
@@ -276,7 +277,9 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
 - Writable generic datasets require `write_mode=central-first` and `id` (int64)
   and `version` (int64) columns; the payload carries the remaining columns.
 - Generic datasets are read-only unless `write_mode=central-first` is set.
-- The snapshot is built in memory before streaming; there is a per-route limit.
+- Snapshot rows are serialized per page and streamed while an incremental SHA-256
+  folds the body; the checksum is appended after the closing brace. There is
+  still a per-route `page_max_bytes` limit.
 - mTLS is terminated by a separate process (`dbmesh-tls-proxy`), not by the main
   binary.
 - Offline writes require a signed grant and per-event signatures when

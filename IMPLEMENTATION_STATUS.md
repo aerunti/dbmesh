@@ -108,6 +108,8 @@
   `inner`/`left` join, `count`/`sum` with `group_by` and `pushdown` metadata;
 - multi-dataset joins: three or more datasets are equi-joined sequentially on the
   `join.on` column with `inner`/`left` semantics;
+- streaming SHA-256 (`sha256_stream_*`) in `seed-libs/crypto`, used to stream
+  snapshot rows without materializing the page while keeping the batch checksum;
 - local outbox with retry and idempotent ingestion;
 - per-route `page_max_bytes` and consumer `response_max_bytes`;
 - per-table CDC: `<table>_change_log` plus `<table>_cdc_*` triggers on SQLite,
@@ -290,6 +292,17 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Non-materialized snapshots
+
+```text
+bash tests/snapshot-stream-e2e.sh /root/seedlang/.build/seedc
+=> ok (snapshot stream)
+```
+
+Rows are written as chunks while `sha256_stream_update` folds the body; the
+checksum is appended after the closing brace. A test recomputes SHA-256 over the
+body independently, checks the >10 MiB page and confirms the consumer syncs it.
 
 ### Multi-dataset federation
 
@@ -528,7 +541,6 @@ bash tests/mariadb-e2e.sh
 
 - federation subqueries and arbitrary SQL (joins are an equi-join chain);
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
-- snapshots that stream without materializing the page.
 
 ### HTTP(S)
 

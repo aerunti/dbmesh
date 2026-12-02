@@ -1370,32 +1370,80 @@ fn dbmesh_snapshot(cfg: SourceConfig, query: string) -> SnapshotResult {
                           error: "" };
 }
 
-// Stream one snapshot page as HTTP/1.1 chunked. The whole page is built in
-// memory (MVP), then written in 64 KiB chunks under the per-route cap. Pages
-// above the cap are rejected before any body bytes are sent.
+// Stream one snapshot page as HTTP/1.1 chunked without assembling the page in
+// one string. Each row is written and folded into a streaming SHA-256; the
+// checksum is appended after the closing brace, so the consumer verifies the
+// same body it always did. The exact signed length is checked against
+// page_max_bytes before any body bytes are sent.
 fn dbmesh_write_snapshot(ref socket: file, cfg: SourceConfig, query: string,
                          request_headers: string) -> int {
-  let snapshot = dbmesh_snapshot(cfg, query);
-  if !snapshot.ok {
-    let error = snapshot.error;
-    let bar = text_find(error, "|");
-    let code = error;
-    let message = error;
-    if bar > 0 {
-      code = error[0..bar];
-      message = error[bar + 1..len(error)];
-    }
-    let response = dbmesh_error_response(500, code, message);
+  let page_text = http_query_value(query, "page");
+  let limit_text = http_query_value(query, "limit");
+  let page = 1;
+  let limit = DBMESH_PAGE_SIZE;
+  if len(page_text) > 0 { page = int(page_text); }
+  if len(limit_text) > 0 { limit = int(limit_text); }
+  if page < 1 { page = 1; }
+  if limit < 1 { limit = 1; }
+  if limit > DBMESH_PAGE_SIZE { limit = DBMESH_PAGE_SIZE; }
+  let offset = (page - 1) * limit;
+
+  let params = List[DbValue]();
+  push(ref params, db_int(limit));
+  push(ref params, db_int(offset));
+  let rows = dbmesh_source_query(cfg,
+      "select " + dbmesh_schema_select(cfg) +
+      " from " + dbmesh_source_table(cfg) + " where " +
+      dbmesh_source_live(cfg) + dbmesh_policy_and(cfg) +
+      " order by version, id limit ? offset ?", params);
+  if !db_result_ok(ref rows) {
+    let response = dbmesh_error_response(500, "QUERY_ERROR",
+                                         db_result_error(ref rows));
     let ignored = http_write_all_with_timeout(ref socket, response, 5000);
     return 500;
   }
-  let body = snapshot.body;
-  if len(body) > cfg.page_max_bytes {
+  let row_count = db_result_row_count(ref rows);
+  g_metrics_query_count = g_metrics_query_count + 1;
+  g_metrics_snapshot_pages = g_metrics_snapshot_pages + 1;
+  g_metrics_rows = g_metrics_rows + row_count;
+
+  // Serialize each row once; the page is bounded by `limit`.
+  let public_cols = dbmesh_public_columns(cfg);
+  let row_texts = List[string]();
+  let rows_len = 0;
+  let r = 0;
+  while r < row_count {
+    let row_json = "[";
+    let c = 0;
+    while c < len(public_cols) {
+      if c > 0 { row_json = row_json + ","; }
+      row_json = row_json + dbmesh_value_json(db_result_value(ref rows, r, c));
+      c = c + 1;
+    }
+    let body_row = row_json + "]";
+    push(ref row_texts, body_row);
+    rows_len = rows_len + len(body_row);
+    r = r + 1;
+  }
+
+  let next_page = 0;
+  if row_count == limit { next_page = page + 1; }
+  let prefix = "{\"columns\":" + dbmesh_schema_names_json(cfg) +
+               ",\"rows\":[";
+  let suffix = "],\"row_count\":" + str(row_count) +
+               ",\"watermark\":" + str(dbmesh_watermark(cfg)) +
+               ",\"next_page\":" + str(next_page);
+  let separators = 0;
+  if row_count > 1 { separators = row_count - 1; }
+  // prefix + rows + separators + suffix + "}" + ,"checksum":"<64 hex>"}
+  let total_len = len(prefix) + rows_len + separators + len(suffix) + 1 + 79;
+  if total_len > cfg.page_max_bytes {
     let response = dbmesh_error_response(413, "PAGE_TOO_LARGE",
         "snapshot page exceeds page_max_bytes");
     let ignored = http_write_all_with_timeout(ref socket, response, 5000);
     return 413;
   }
+
   let headers = List[string]();
   http_header_add(ref headers, "Cache-Control", "no-store");
   let cors = dbmesh_cors_headers(cfg, request_headers, false);
@@ -1408,23 +1456,53 @@ fn dbmesh_write_snapshot(ref socket: file, cfg: SourceConfig, query: string,
       "application/json; charset=utf-8", headers, false);
   match http_write_all_with_timeout(ref socket, head, 5000) {
     Result.Err(error) => { return 500; }
-    Result.Ok(count) => { }
+    Result.Ok(wrote) => { }
   }
-  let offset = 0;
+
+  let state = sha256_stream_new();
   let sent = 0;
-  while offset < len(body) {
-    let stop = offset + 65536;
-    if stop > len(body) { stop = len(body); }
-    match http_stream_write_limited(ref socket, body[offset..stop],
-                                    10000, cfg.page_max_bytes, sent) {
+  match http_stream_write_limited(ref socket, prefix, 10000,
+                                   cfg.page_max_bytes, sent) {
+    Result.Err(error) => { return 500; }
+    Result.Ok(total) => { sent = total; }
+  }
+  sha256_stream_update_text(ref state, prefix);
+  r = 0;
+  while r < row_count {
+    if r > 0 {
+      match http_stream_write_limited(ref socket, ",", 10000,
+                                       cfg.page_max_bytes, sent) {
+        Result.Err(error) => { return 500; }
+        Result.Ok(total) => { sent = total; }
+      }
+      sha256_stream_update_text(ref state, ",");
+    }
+    let body_row = get(ref row_texts, r);
+    match http_stream_write_limited(ref socket, body_row, 10000,
+                                     cfg.page_max_bytes, sent) {
       Result.Err(error) => { return 500; }
       Result.Ok(total) => { sent = total; }
     }
-    offset = stop;
+    sha256_stream_update_text(ref state, body_row);
+    r = r + 1;
+  }
+  match http_stream_write_limited(ref socket, suffix, 10000,
+                                   cfg.page_max_bytes, sent) {
+    Result.Err(error) => { return 500; }
+    Result.Ok(total) => { sent = total; }
+  }
+  sha256_stream_update_text(ref state, suffix);
+  sha256_stream_update_text(ref state, "}");
+  let digest = text_hex_encode_string(sha256_stream_final(ref state));
+  let tail = ",\"checksum\":\"" + digest + "\"}";
+  match http_stream_write_limited(ref socket, tail, 10000,
+                                   cfg.page_max_bytes, sent) {
+    Result.Err(error) => { return 500; }
+    Result.Ok(total) => { sent = total; }
   }
   match http_stream_end(ref socket, 5000) {
     Result.Err(error) => { return 500; }
-    Result.Ok(count) => { }
+    Result.Ok(wrote) => { }
   }
   return 200;
 }

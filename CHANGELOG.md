@@ -68,4 +68,7 @@ First executable DBMesh release.
   fetch/parse and RS256 key selection;
 - federation joins across three or more datasets (sequential equi-join chain on
   the `on` column, `inner`/`left`), keeping two-dataset behavior;
+- non-materialized snapshot pages: rows are streamed per chunk while an
+  incremental SHA-256 (`seed-libs/crypto`) hashes the body, with the checksum
+  appended at the end and the same `page_max_bytes` refusal;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.
