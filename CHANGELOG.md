@@ -25,5 +25,7 @@ Primeira versão executável do DBMesh.
 - publicação de datasets genéricos read-only (`dataset`/`table`/`columns`/
   `role`/`write_mode`), com manifesto, schema, snapshot, query, registry e
   federation próprios;
+- CDC por tabela publicada (`<tabela>_change_log` + triggers
+  `<tabela>_cdc_*`) em SQLite, PostgreSQL e MySQL/MariaDB;
 - `SCOPE_V0_1.md` com o escopo explícito da versão;
 - E2E Linux, Windows e macOS arm64 para as funcionalidades acima.

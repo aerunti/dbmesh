@@ -59,7 +59,7 @@ printf '%s\n' "$MANIFEST" | grep -q '"name":"catalog"'
 printf '%s\n' "$MANIFEST" | grep -q '"role":"reference"'
 printf '%s\n' "$MANIFEST" | grep -q '"write_mode":"none"'
 printf '%s\n' "$MANIFEST" | grep -q '"operations":\[\]'
-printf '%s\n' "$MANIFEST" | grep -q '"feed":"none"'
+printf '%s\n' "$MANIFEST" | grep -q '"feed":"poll"'
 printf '%s\n' "$MANIFEST" | grep -q '"primary_key":\["id"\]'
 
 SCHEMA=$(curl -sS -H "$AUTH" "http://127.0.0.1:$PP/v1/datasets/catalog/schema")
@@ -96,6 +96,9 @@ c.execute("update catalog set price = '22.00', version = 3 where id = 2")
 c.commit()
 c.close()
 PY
+CHANGES=$(curl -sS -H "$AUTH" "http://127.0.0.1:$PP/v1/datasets/catalog/changes?cursor=0&limit=10")
+printf '%s\n' "$CHANGES" | grep -q '"next_cursor":1'
+printf '%s\n' "$CHANGES" | grep -q '\[2,"B-2","beta","22.00",3\]'
 "$EXE" sync-config "$S_CONF" >/dev/null
 DUMP=$("$EXE" dump-config "$S_CONF")
 printf '%s\n' "$DUMP" | grep -q '^2|beta|22.00|3$'

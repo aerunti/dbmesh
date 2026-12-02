@@ -12,7 +12,7 @@ explicitamente fora do escopo.
 | Consumer/sink (SQLite/PostgreSQL/MySQL/MariaDB) | entregue |
 | Manifesto, auth Bearer, snapshot paginado | entregue |
 | Snapshot chunked acima de 10 MiB, limite por rota | entregue |
-| Change feed CDC com triggers nativos | entregue para o dataset `items` |
+| Change feed CDC com triggers nativos | entregue por tabela publicada (`items` e datasets genéricos) |
 | Operations central-first, idempotência e `expected_version` | entregue para `items` |
 | Grants offline HMAC-SHA256/Ed25519, allowlist, validade e limite | entregue para `items` |
 | Outbox com lease, retry, backoff e dead-letter | entregue |
@@ -45,15 +45,15 @@ column=version|int64
 ```
 
 Rotas: `/v1/datasets/catalog/schema`, `/snapshot`, `/changes`, `/v1/query`,
-manifesto e registry/federation. O feed é `none`: o consumer refaz o snapshot
-completo a cada sync (dados de referência). Escritas, grants e CDC por trigger
-continuam restritos ao dataset `items`.
+manifesto e registry/federation. Cada tabela publicada ganha
+`<tabela>_change_log` e triggers `<tabela>_cdc_*`; o feed é `poll` e o consumer
+aplica mudanças incrementalmente. Escritas e grants continuam restritos ao
+dataset `items`.
 
 ## Fora do escopo da 0.1
 
 - Handlers de domínio arbitrários (ex.: `order.create`, `invoice.pay`); a 0.1
   mantém `item.create/update/delete`.
-- CDC por trigger para datasets genéricos; eles são snapshot-only.
 - Escrita offline/central-first em datasets genéricos.
 - Sharding, rebalanceamento e 2PC global.
 - Bancos além de SQLite, PostgreSQL, MySQL e MariaDB.
@@ -66,7 +66,8 @@ continuam restritos ao dataset `items`.
 ## Critérios de aceite da 0.1
 
 - `tests/e2e.sh`/`e2e.ps1` verdes em Linux, Windows e macOS arm64.
-- `tests/generic-dataset-e2e.sh` verde em Linux e macOS.
+- `tests/generic-dataset-e2e.sh` e `generic-cdc-e2e.sh` verdes em Linux
+  (SQLite/PostgreSQL/MySQL) e macOS.
 - `tests/cdc-e2e.sh` verde em SQLite, PostgreSQL e MySQL.
 - `tests/mariadb-e2e.sh` verde.
 - Release `0.1.5-alpha` publicada com `clock_epoch_ms` e `sleep_ms`.

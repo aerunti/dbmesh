@@ -169,8 +169,9 @@ column=version|int64
 
 O provider publica `/v1/datasets/catalog/{schema,snapshot,changes}` e
 `/v1/query`. O manifesto sai com `role=reference`, `write_mode=none`,
-`operations=[]` e `sync.feed=none`. O consumer refaz o snapshot completo a cada
-sync. Escritas/grants/CDC por trigger continuam restritos a `items`.
+`operations=[]` e `sync.feed=poll`. Cada tabela ganha
+`<tabela>_change_log` e triggers `<tabela>_cdc_*`; o consumer aplica snapshot e
+mudanças incrementalmente. Escritas/grants continuam restritos a `items`.
 
 ### 1.8 Ed25519
 

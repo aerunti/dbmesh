@@ -841,10 +841,29 @@ fn dbmesh_unauthorized() -> string {
 }
 
 // ------------------------------------------------------------- source reading
+fn dbmesh_identifier_ok(name: string) -> bool {
+  if len(name) == 0 || len(name) > 63 { return false; }
+  let i = 0;
+  while i < len(name) {
+    let c = byte_at(name, i);
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) ||
+         (c >= 97 && c <= 122) || c == 95) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn dbmesh_cdc_log_table(cfg: SourceConfig) -> string {
+  return dbmesh_source_table(cfg) + "_change_log";
+}
+
 fn dbmesh_cdc_watermark(cfg: SourceConfig) -> int {
   let params = List[DbValue]();
   let result = dbmesh_source_query(cfg,
-      "select coalesce(max(seq), 0) from items_change_log", params);
+      "select coalesce(max(seq), 0) from " + dbmesh_cdc_log_table(cfg),
+      params);
   if !db_result_ok(ref result) { return 0; }
   if db_result_row_count(ref result) == 0 { return 0; }
   return db_as_int(db_result_value(ref result, 0, 0));
@@ -888,15 +907,6 @@ fn dbmesh_edge_schema_version(cfg: SourceConfig) -> int {
 
 fn dbmesh_watermark(cfg: SourceConfig) -> int {
   if cfg.kind == "edge" { return dbmesh_edge_watermark(cfg); }
-  if cfg.dataset != "items" {
-    let empty = List[DbValue]();
-    let result = dbmesh_source_query(cfg,
-        "select coalesce(max(version), 0) from " +
-        dbmesh_source_table(cfg) + " where " + dbmesh_source_live(cfg), empty);
-    if !db_result_ok(ref result) { return 0; }
-    if db_result_row_count(ref result) == 0 { return 0; }
-    return db_as_int(db_result_value(ref result, 0, 0));
-  }
   return dbmesh_cdc_watermark(cfg);
 }
 
@@ -1166,18 +1176,13 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
         ",\"has_more\":false,\"watermark\":" +
         str(dbmesh_edge_watermark(cfg)) + "}");
   }
-  if cfg.dataset != "items" {
-    return dbmesh_json_response(200, "OK",
-        "{\"changes\":[],\"next_cursor\":" + str(cursor) +
-        ",\"has_more\":false,\"watermark\":" +
-        str(dbmesh_watermark(cfg)) + "}");
-  }
   let params = List[DbValue]();
   push(ref params, db_int(cursor));
   push(ref params, db_int(limit));
   let schema_count = len(cfg.schema_columns);
   let rows = dbmesh_source_query(cfg,
-      "select seq, item_id, op, version from items_change_log where seq > ? order by seq limit ?",
+      "select seq, item_id, op, version from " + dbmesh_cdc_log_table(cfg) +
+      " where seq > ? order by seq limit ?",
       params);
   if !db_result_ok(ref rows) {
     return dbmesh_error_response(500, "QUERY_ERROR", db_result_error(ref rows));
@@ -1220,18 +1225,24 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
          ",\"watermark\":" + str(dbmesh_cdc_watermark(cfg)) + "}";
   return dbmesh_json_response(200, "OK", body);
 }
-fn dbmesh_cdc_sqlite(db: int) -> bool {
-  let log = sqlite_exec(db,
-      "create table if not exists items_change_log (seq integer primary key autoincrement, item_id integer, op text, version integer)");
-  if !db_result_ok(ref log) { return false; }
+fn dbmesh_cdc_sqlite(db: int, table: string) -> bool {
+  if !dbmesh_identifier_ok(table) { return false; }
+  let log = table + "_change_log";
+  let insert_op = "'upsert'";
+  if table == "items" {
+    insert_op = "case when new.deleted <> 0 then 'delete' else 'upsert' end";
+  }
+  let ddl = sqlite_exec(db,
+      "create table if not exists " + log + " (seq integer primary key autoincrement, item_id integer, op text, version integer)");
+  if !db_result_ok(ref ddl) { return false; }
   let ins = sqlite_exec(db,
-      "create trigger if not exists items_cdc_insert after insert on items begin insert into items_change_log (item_id, op, version) values (new.id, 'upsert', new.version); end");
+      "create trigger if not exists " + table + "_cdc_insert after insert on " + table + " begin insert into " + log + " (item_id, op, version) values (new.id, " + insert_op + ", new.version); end");
   if !db_result_ok(ref ins) { return false; }
   let upd = sqlite_exec(db,
-      "create trigger if not exists items_cdc_update after update on items begin insert into items_change_log (item_id, op, version) values (new.id, case when new.deleted <> 0 then 'delete' else 'upsert' end, new.version); end");
+      "create trigger if not exists " + table + "_cdc_update after update on " + table + " begin insert into " + log + " (item_id, op, version) values (new.id, " + insert_op + ", new.version); end");
   if !db_result_ok(ref upd) { return false; }
   let del = sqlite_exec(db,
-      "create trigger if not exists items_cdc_delete after delete on items begin insert into items_change_log (item_id, op, version) values (old.id, 'delete', old.version); end");
+      "create trigger if not exists " + table + "_cdc_delete after delete on " + table + " begin insert into " + log + " (item_id, op, version) values (old.id, 'delete', old.version); end");
   return db_result_ok(ref del);
 }
 
@@ -1245,7 +1256,7 @@ fn dbmesh_init_writer(db: int) -> bool {
   let grants = sqlite_exec(db,
       "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events integer, used_events integer, valid_from_ms integer, valid_until_ms integer, signature text)");
   if !db_result_ok(ref grants) { return false; }
-  return dbmesh_cdc_sqlite(db);
+  return dbmesh_cdc_sqlite(db, "items");
 }
 
 // ------------------------------------------------------------------ hashing
@@ -2488,31 +2499,59 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           pg_close(socket);
           return false;
         }
-        let log = pg_query(ref socket,
-            "create table if not exists items_change_log (seq bigserial primary key, item_id bigint, op text, version bigint)");
+        let cdc_table = dbmesh_source_table(cfg);
+        if !dbmesh_identifier_ok(cdc_table) {
+          print("dbmesh: postgres cdc table name is not a safe identifier");
+          pg_close(socket);
+          return false;
+        }
+        let cdc_log = cdc_table + "_change_log";
+        let cdc_fn = "dbmesh_" + cdc_table + "_cdc";
+        let cdc_trigger = cdc_table + "_cdc";
+        let cdc_op = "'upsert'";
+        if cdc_table == "items" {
+          cdc_op = "case when new.deleted <> 0 then 'delete' else 'upsert' end";
+        }
+        let log_query = "create table if not exists " + cdc_log +
+            " (seq bigserial primary key, item_id bigint, op text, version bigint)";
+        let log = pg_query(ref socket, log_query);
         if !db_result_ok(ref log) {
           print("dbmesh: postgres cdc log schema failed: " +
                 db_result_error(ref log));
           pg_close(socket);
           return false;
         }
-        let fn = pg_query(ref socket,
-            "create or replace function dbmesh_items_cdc() returns trigger as $$ begin if tg_op = 'DELETE' then insert into items_change_log (item_id, op, version) values (old.id, 'delete', old.version); return old; end if; insert into items_change_log (item_id, op, version) values (new.id, case when new.deleted <> 0 then 'delete' else 'upsert' end, new.version); return new; end; $$ language plpgsql");
+        let drop_fn_query = "drop function if exists " + cdc_fn + "() cascade";
+        let drop_fn = pg_query(ref socket, drop_fn_query);
+        if !db_result_ok(ref drop_fn) {
+          print("dbmesh: postgres cdc function drop failed: " +
+                db_result_error(ref drop_fn));
+          pg_close(socket);
+          return false;
+        }
+        let fn_query = "create function " + cdc_fn +
+            "() returns trigger as $$ begin if tg_op = 'DELETE' then insert into " +
+            cdc_log + " (item_id, op, version) values (old.id, 'delete', old.version); return old; end if; insert into " +
+            cdc_log + " (item_id, op, version) values (new.id, " + cdc_op +
+            ", new.version); return new; end; $$ language plpgsql";
+        let fn = pg_query(ref socket, fn_query);
         if !db_result_ok(ref fn) {
           print("dbmesh: postgres cdc function failed: " + db_result_error(ref fn));
           pg_close(socket);
           return false;
         }
-        let drop_trigger = pg_query(ref socket,
-            "drop trigger if exists items_cdc on items");
+        let drop_query = "drop trigger if exists " + cdc_trigger + " on " + cdc_table;
+        let drop_trigger = pg_query(ref socket, drop_query);
         if !db_result_ok(ref drop_trigger) {
           print("dbmesh: postgres cdc trigger drop failed: " +
                 db_result_error(ref drop_trigger));
           pg_close(socket);
           return false;
         }
-        let trigger = pg_query(ref socket,
-            "create trigger items_cdc after insert or update or delete on items for each row execute function dbmesh_items_cdc()");
+        let trigger_query = "create trigger " + cdc_trigger +
+            " after insert or update or delete on " + cdc_table +
+            " for each row execute function " + cdc_fn + "()";
+        let trigger = pg_query(ref socket, trigger_query);
         if !db_result_ok(ref trigger) {
           print("dbmesh: postgres cdc trigger failed: " +
                 db_result_error(ref trigger));
@@ -2556,8 +2595,20 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           mysql_close(socket);
           return false;
         }
-        let log = mysql_query(ref socket,
-            "create table if not exists items_change_log (seq bigint auto_increment primary key, item_id bigint, op varchar(16), version bigint)");
+        let cdc_table = dbmesh_source_table(cfg);
+        if !dbmesh_identifier_ok(cdc_table) {
+          print("dbmesh: mysql cdc table name is not a safe identifier");
+          mysql_close(socket);
+          return false;
+        }
+        let cdc_log = cdc_table + "_change_log";
+        let cdc_op = "'upsert'";
+        if cdc_table == "items" {
+          cdc_op = "if(new.deleted <> 0, 'delete', 'upsert')";
+        }
+        let log_query = "create table if not exists " + cdc_log +
+            " (seq bigint auto_increment primary key, item_id bigint, op varchar(16), version bigint)";
+        let log = mysql_query(ref socket, log_query);
         if !db_result_ok(ref log) {
           print("dbmesh: mysql cdc log schema failed: " +
                 db_result_error(ref log));
@@ -2565,7 +2616,7 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           return false;
         }
         let drop1 = mysql_query(ref socket,
-            "drop trigger if exists items_cdc_insert");
+            "drop trigger if exists " + cdc_table + "_cdc_insert");
         if !db_result_ok(ref drop1) {
           print("dbmesh: mysql cdc trigger drop failed: " +
                 db_result_error(ref drop1));
@@ -2573,27 +2624,33 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           return false;
         }
         let drop2 = mysql_query(ref socket,
-            "drop trigger if exists items_cdc_update");
+            "drop trigger if exists " + cdc_table + "_cdc_update");
         let drop3 = mysql_query(ref socket,
-            "drop trigger if exists items_cdc_delete");
-        let ins = mysql_query(ref socket,
-            "create trigger items_cdc_insert after insert on items for each row insert into items_change_log (item_id, op, version) values (new.id, 'upsert', new.version)");
+            "drop trigger if exists " + cdc_table + "_cdc_delete");
+        let insert_query = "create trigger " + cdc_table + "_cdc_insert after insert on " +
+            cdc_table + " for each row insert into " + cdc_log +
+            " (item_id, op, version) values (new.id, " + cdc_op + ", new.version)";
+        let ins = mysql_query(ref socket, insert_query);
         if !db_result_ok(ref ins) {
           print("dbmesh: mysql cdc insert trigger failed: " +
                 db_result_error(ref ins));
           mysql_close(socket);
           return false;
         }
-        let upd = mysql_query(ref socket,
-            "create trigger items_cdc_update after update on items for each row insert into items_change_log (item_id, op, version) values (new.id, if(new.deleted <> 0, 'delete', 'upsert'), new.version)");
+        let update_query = "create trigger " + cdc_table + "_cdc_update after update on " +
+            cdc_table + " for each row insert into " + cdc_log +
+            " (item_id, op, version) values (new.id, " + cdc_op + ", new.version)";
+        let upd = mysql_query(ref socket, update_query);
         if !db_result_ok(ref upd) {
           print("dbmesh: mysql cdc update trigger failed: " +
                 db_result_error(ref upd));
           mysql_close(socket);
           return false;
         }
-        let del = mysql_query(ref socket,
-            "create trigger items_cdc_delete after delete on items for each row insert into items_change_log (item_id, op, version) values (old.id, 'delete', old.version)");
+        let delete_query = "create trigger " + cdc_table + "_cdc_delete after delete on " +
+            cdc_table + " for each row insert into " + cdc_log +
+            " (item_id, op, version) values (old.id, 'delete', old.version)";
+        let del = mysql_query(ref socket, delete_query);
         if !db_result_ok(ref del) {
           print("dbmesh: mysql cdc delete trigger failed: " +
                 db_result_error(ref del));
@@ -2755,11 +2812,10 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     let access = cfg.access;
     let operations = "[]";
     let offline = "{\"requires_grant\":false,\"max_events\":0}";
-    let feed = "none";
+    let feed = "poll";
     if cfg.dataset == "items" {
       operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"}]";
       offline = "{\"requires_grant\":true,\"max_events\":100}";
-      feed = "poll";
     }
     if cfg.kind == "edge" {
       role = "edge";
@@ -4057,14 +4113,22 @@ fn dbmesh_serve(config_path: string) {
         if wdb != 0 { sqlite_close(wdb); }
         return;
       }
-    } else if !dbmesh_probe_table(cfg) {
-      print("dbmesh: dataset table is not readable: " + cfg.dataset);
-      return;
+    } else {
+      let cdc_db = sqlite_open(cfg.sqlite);
+      if cdc_db == 0 {
+        print("dbmesh: cannot open source for cdc: " + sqlite_open_error());
+        return;
+      }
+      let installed = dbmesh_cdc_sqlite(cdc_db, dbmesh_source_table(cfg));
+      sqlite_close(cdc_db);
+      if !installed || !dbmesh_probe_table(cfg) {
+        print("dbmesh: dataset table is not readable: " + cfg.dataset);
+        return;
+      }
     }
   } else if cfg.kind == "postgres" || cfg.kind == "mysql" {
-    if cfg.dataset == "items" {
-      if !dbmesh_init_remote(cfg) { return; }
-    } else if !dbmesh_probe_table(cfg) {
+    if !dbmesh_init_remote(cfg) { return; }
+    if cfg.dataset != "items" && !dbmesh_probe_table(cfg) {
       print("dbmesh: dataset table is not readable: " + cfg.dataset);
       return;
     }
@@ -5228,7 +5292,7 @@ fn dbmesh_seed_source(path: string) {
   sqlite_exec(db, "drop table if exists items");
   sqlite_exec(db,
       "create table items (id integer primary key, name text, price text, version integer, deleted integer)");
-  let ignored_cdc = dbmesh_cdc_sqlite(db);
+  let ignored_cdc = dbmesh_cdc_sqlite(db, "items");
   sqlite_exec(db,
       "insert into items (id, name, price, version, deleted) values (1, 'alpha', '10.00', 1, 0), (2, 'beta', '20.00', 2, 0)");
   sqlite_close(db);
@@ -5252,7 +5316,7 @@ fn dbmesh_seed_large(path: string) {
   }
   let name_raw = bytes(name_buf);
   let name = string_from_bytes(name_raw, len(name_buf));
-  let ignored_cdc = dbmesh_cdc_sqlite(db);
+  let ignored_cdc = dbmesh_cdc_sqlite(db, "items");
   let i = 1;
   while i <= 100 {
     let params = List[DbValue]();
@@ -5279,7 +5343,7 @@ fn dbmesh_mutate_source(path: string) {
     print("dbmesh: cannot open source: " + sqlite_open_error());
     return;
   }
-  let ignored_cdc = dbmesh_cdc_sqlite(db);
+  let ignored_cdc = dbmesh_cdc_sqlite(db, "items");
   sqlite_exec(db,
       "update items set name = 'beta-v2', price = '22.00', version = 3 where id = 2");
   sqlite_exec(db,

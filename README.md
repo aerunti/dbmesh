@@ -23,7 +23,7 @@ datasets publicados com schema e operaÃ§Ãµes declaradas.
 | Transporte | HTTP/1.1, snapshot chunked >10 MiB, HTTPS/mTLS no terminador |
 | AutenticaÃ§Ã£o | Bearer token / `X-DBMesh-Key` |
 | Leitura | manifesto, schema, snapshot paginado, change feed CDC, query read-only |
-| CDC | change log + triggers nativos nos quatro sources |
+| CDC | change log + triggers por tabela publicada nos quatro sources |
 | Escrita | `POST /v1/operations` central-first, idempotente, `expected_version` |
 | Offline | grants HMAC-SHA256 ou Ed25519, allowlist, validade, `max_events` |
 | Outbox | lease, retry com backoff, dead-letter, assinatura por evento |
