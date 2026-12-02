@@ -121,20 +121,47 @@ try {
   Assert-True ((Scalar 'select count(*) from items where id = 63') -eq '1') 'tx insert'
 
   $sid = (J (Post '/v1/transaction/sessions' '{}')).session_id
-  Assert-True ($sid -ne $null) 'session open'
-  $r = Post "/v1/transaction/sessions/$sid/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"s1","1.00",70]}'
-  Assert-True ((J $r).queued -eq 1) 'session queue'
-  $r = Post "/v1/transaction/sessions/$sid/query" '{"sql":"update items set price = ? where id = ?","params":["13.00",1]}'
-  Assert-True ((J $r).queued -eq 2) 'session queue 2'
-  $r = Post "/v1/transaction/sessions/$sid/commit" '{}'
-  Assert-True ((J $r).success -eq $true) 'session commit'
-  Assert-True ((Scalar 'select count(*) from items where id = 70') -eq '1') 'session row'
-  Assert-True ((Scalar 'select price from items where id = 1') -eq '13.00') 'session update'
+Assert-True ($sid -ne $null) 'session open'
+$r = Post "/v1/transaction/sessions/$sid/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"s1","1.00",70]}'
+Assert-True ((J $r).mode -eq 'interactive' -and (J $r).data.affected -eq 1) 'session insert'
+$r = Post "/v1/transaction/sessions/$sid/query" '{"sql":"select count(*) from items where id = 70"}'
+Assert-True ((J $r).data.rows[0][0] -eq 1) 'mid-session visibility'
+$busy = (curl.exe -sS -X POST -H 'Authorization: Bearer secret' "http://127.0.0.1:$port/v1/transaction/sessions") -join "`n"
+Assert-True ($busy -match 'SESSION_BUSY') 'session busy'
+$r = Post "/v1/transaction/sessions/$sid/query" '{"sql":"update items set price = ? where id = ?","params":["13.00",1]}'
+Assert-True ((J $r).data.affected -eq 1) 'session update'
+$r = Post "/v1/transaction/sessions/$sid/commit" '{}'
+Assert-True ((J $r).committed -eq $true) 'session commit'
+Assert-True ((Scalar 'select count(*) from items where id = 70') -eq '1') 'session row'
+Assert-True ((Scalar 'select price from items where id = 1') -eq '13.00') 'session price'
 
-  $r = Post '/v1/transaction/sessions/nope/commit' '{}'
-  Assert-True ($r -match 'SESSION_NOT_FOUND') 'unknown session'
+$sid2 = (J (Post '/v1/transaction/sessions' '{}')).session_id
+Post "/v1/transaction/sessions/$sid2/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[71,"s2","1.00",71]}' | Out-Null
+curl.exe -sS -X DELETE -H 'Authorization: Bearer secret' "http://127.0.0.1:$port/v1/transaction/sessions/$sid2" | Out-Null
+Assert-True ((Scalar 'select count(*) from items where id = 71') -eq '0') 'rollback row'
 
-  # ------------------------------------------------------------ phase 4
+$sid3 = (J (Post '/v1/transaction/sessions' '{}')).session_id
+Post "/v1/transaction/sessions/$sid3/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[72,"s3","1.00",72]}' | Out-Null
+$r = Post "/v1/transaction/sessions/$sid3/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"dup","1.00",70]}'
+Assert-True ((J $r).success -eq $false) 'session failure'
+curl.exe -sS -X DELETE -H 'Authorization: Bearer secret' "http://127.0.0.1:$port/v1/transaction/sessions/$sid3" | Out-Null
+Assert-True ((Scalar 'select count(*) from items where id = 72') -eq '0') 'failed session rollback'
+
+$r = Post '/v1/transaction/sessions/nope/commit' '{}'
+Assert-True ($r -match 'SESSION_NOT_FOUND') 'unknown session'
+
+$expPort = 18898
+$expConf = Join-Path $OutDir 'exp.conf'
+Set-Content -Path $expConf -Value @('kind=sqlite', "sqlite=$src", "port=$expPort",
+  'token=secret', 'sql_allow_write=1', 'sql_session_ttl_ms=200')
+Start-Provider $expConf (Join-Path $OutDir 'exp.out') | Out-Null
+$sid4 = (J (Post '/v1/transaction/sessions' '{}' $expPort)).session_id
+Post "/v1/transaction/sessions/$sid4/query" '{"sql":"select 1"}' $expPort | Out-Null
+Start-Sleep -Milliseconds 400
+$r = Post "/v1/transaction/sessions/$sid4/query" '{"sql":"select 1"}' $expPort
+Assert-True ($r -match 'SESSION_NOT_FOUND') 'expired session'
+
+# ------------------------------------------------------------ phase 4
   $spec = (curl.exe -sS "http://127.0.0.1:$port/openapi.json") -join "`n"
   Assert-True ($spec -match '"openapi":"3.0.0"' -and $spec -match '/v1/exec') 'openapi'
   $docs = (curl.exe -sS "http://127.0.0.1:$port/docs") -join "`n"

@@ -27,7 +27,7 @@ published datasets with a declared schema and declared operations.
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version`; `item.*` and `<dataset>.create/update/delete`, plus the `item.adjust` price handler |
-| SQL CRUD | `POST /v1/exec` (parameters, `RETURNING`), `/v1/batch`, `/v1/transaction` and deferred sessions; OpenAPI, pg-api-compatible `/pg/v1/query`, dataset mounts |
+| SQL CRUD | `POST /v1/exec` (parameters, `RETURNING`), `/v1/batch`, `/v1/transaction` and interactive sessions; OpenAPI, pg-api-compatible `/pg/v1/query`, dataset mounts |
 | Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, per-event/total value limits, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired`/`needs_review` |
 | Local write | record change + outbox enqueue in one SQLite transaction, with replay/conflict semantics |
 | Audit | grant issuance/use, rejections and offline start/end markers in `dbmesh_audit`; `/v1/audit` and `audit-status` |
@@ -320,8 +320,9 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
 - `sql_dialect` is a passthrough check: an explicit dialect must match the
   backend, and SQL is not translated across engines. `RETURNING` is portable on
   SQLite/PostgreSQL only.
-- Sessions are deferred: statements are queued and executed in one transaction
-  on commit (no mid-session snapshot).
+- Interactive sessions hold one backend connection open: `/query` executes
+  immediately and sees its own uncommitted writes; `/commit` or `DELETE`
+  (rollback) ends it. One interactive session is active per provider.
 - `mount=` routes only the SQL CRUD surface; snapshot/operations/registry stay on
   the primary dataset.
 - `access=public` only opens anonymous reads (manifest, discovery, schema,

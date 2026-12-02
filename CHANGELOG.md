@@ -72,7 +72,7 @@ First executable DBMesh release.
   incremental SHA-256 (`seed-libs/crypto`) hashes the body, with the checksum
   appended at the end and the same `page_max_bytes` refusal;
 - SQL CRUD phases: `/v1/exec` (parameters, dialect check, CRUD, `RETURNING`),
-  `/v1/batch` and `/v1/transaction`, deferred sessions, OpenAPI/docs, pg-api
+  `/v1/batch` and `/v1/transaction`, interactive sessions, OpenAPI/docs, pg-api
   compatibility (`/pg/v1/query`) and mounted datasets for the SQL surface;
 - domain handler beyond CRUD: `item.adjust` applies a signed price delta with
   idempotency, `expected_version`, `NEGATIVE_PRICE`, audit and offline/local

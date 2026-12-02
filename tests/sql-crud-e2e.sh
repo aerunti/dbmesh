@@ -198,27 +198,50 @@ printf '%s\n' "$R" | grep -q 'BATCH_TOO_LARGE'
 
 SID=$(printf '%s' "$(curl -sS -X POST -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions")" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 R=$(post "/v1/transaction/sessions/$SID/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"s1","1.00",70]}')
-printf '%s\n' "$R" | grep -q '"queued":1'
+printf '%s\n' "$R" | grep -q '"mode":"interactive"'
+printf '%s\n' "$R" | grep -q '"affected":1'
+# The session sees its own uncommitted write.
+R=$(post "/v1/transaction/sessions/$SID/query" '{"sql":"select count(*) from items where id = 70"}')
+printf '%s\n' "$R" | grep -q '"rows":\[\[1\]\]'
+R=$(curl -sS -X POST -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions")
+printf '%s\n' "$R" | grep -q 'SESSION_BUSY'
 R=$(post "/v1/transaction/sessions/$SID/query" '{"sql":"update items set price = ? where id = ?","params":["13.00",1]}')
-printf '%s\n' "$R" | grep -q '"queued":2'
+printf '%s\n' "$R" | grep -q '"affected":1'
 R=$(post "/v1/transaction/sessions/$SID/commit" '{}')
-printf '%s\n' "$R" | grep -q '"success":true'
+printf '%s\n' "$R" | grep -q '"committed":true'
 [ "$(scalar "select count(*) from items where id = 70")" = "1" ]
 [ "$(scalar "select price from items where id = 1")" = "13.00" ]
 
+# Rollback discards the open transaction.
 SID2=$(printf '%s' "$(curl -sS -X POST -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions")" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 post "/v1/transaction/sessions/$SID2/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[71,"s2","1.00",71]}' >/dev/null
 curl -sS -X DELETE -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions/$SID2" >/dev/null
 [ "$(scalar "select count(*) from items where id = 71")" = "0" ]
 
+# A failed statement does not commit; rollback discards the rest.
 SID3=$(printf '%s' "$(curl -sS -X POST -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions")" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 post "/v1/transaction/sessions/$SID3/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[72,"s3","1.00",72]}' >/dev/null
-post "/v1/transaction/sessions/$SID3/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"dup","1.00",70]}' >/dev/null
-R=$(post "/v1/transaction/sessions/$SID3/commit" '{}')
-printf '%s\n' "$R" | grep -q 'BATCH_FAILED'
+R=$(post "/v1/transaction/sessions/$SID3/query" '{"sql":"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)","params":[70,"dup","1.00",70]}')
+printf '%s\n' "$R" | grep -q '"success":false'
+curl -sS -X DELETE -H "$AUTH" "http://127.0.0.1:$PORT/v1/transaction/sessions/$SID3" >/dev/null
 [ "$(scalar "select count(*) from items where id = 72")" = "0" ]
 
 R=$(post "/v1/transaction/sessions/nope/commit" '{}')
+printf '%s\n' "$R" | grep -q 'SESSION_NOT_FOUND'
+
+# Expiry rolls the transaction back and rejects the session.
+EXP_PORT=$(free_port)
+printf '%s\nport=%s\ntoken=secret\nsql_allow_write=1\nsql_session_ttl_ms=200\n' \
+  "$SOURCE_KEYS" "$EXP_PORT" >"$T/exp.conf"
+start_provider "$T/exp.conf" "$T/exp.out"
+SID4=$(printf '%s' "$(curl -sS -X POST -H "$AUTH" "http://127.0.0.1:$EXP_PORT/v1/transaction/sessions")" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
+  --data-binary '{"sql":"select 1"}' \
+  "http://127.0.0.1:$EXP_PORT/v1/transaction/sessions/$SID4/query" >/dev/null
+sleep 0.4
+R=$(curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
+  --data-binary '{"sql":"select 1"}' \
+  "http://127.0.0.1:$EXP_PORT/v1/transaction/sessions/$SID4/query")
 printf '%s\n' "$R" | grep -q 'SESSION_NOT_FOUND'
 
 # ---------------------------------------------------------------- phase 4

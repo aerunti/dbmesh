@@ -1493,8 +1493,9 @@ price delta per id under the same idempotency and `expected_version` rules, and
 records an `operation.adjust` audit entry. A pg-api-shaped SQL surface is
 available opt-in: `POST /v1/exec` runs one parameterized statement
 (`SELECT/INSERT/UPDATE/DELETE`), `/v1/batch` and `/v1/transaction` run several
-statements on one connection/transaction, and deferred sessions queue
-statements until an atomic commit. `/openapi.json`, `/docs`, `/pg/v1/query` and
+statements on one connection/transaction, and interactive sessions hold one
+backend connection and transaction open so `/query` sees its own uncommitted
+writes until commit or rollback. `/openapi.json`, `/docs`, `/pg/v1/query` and
 `mount=` dataset routing complete the surface. SQL is passed through in the
 backend dialect (an explicit `sql_dialect` must match it) and bypasses row/
 column policies unless `sql_bypass_policies=1`. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation

@@ -21,12 +21,11 @@ import "../../libs/jwt/src/jwt.sd";
 const DBMESH_PAGE_SIZE = 100;
 
 let g_log_seq = 0;
-let g_sess_ids = List[string]();
-let g_sess_ts = List[int]();
-let g_sess_dead = List[string]();
-let g_pend_ids = List[string]();
-let g_pend_stmts = List[string]();
-let g_sess_seq = 0;
+let g_live_active = 0;
+let g_live_id = "";
+let g_live_ts = 0;
+let g_live_kind = "";
+let g_live_seq = 0;
 
 let g_rate_keys = List[string]();
 let g_rate_counts = List[int]();
@@ -4550,23 +4549,76 @@ fn dbmesh_consumer_log(dataset: string, status: string, cursor: int,
         ",\"error\":" + dbmesh_json_quote(error) + "}");
 }
 
-fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
-                 token: string) {
+fn dbmesh_finish_response(ref socket: file, cfg: SourceConfig,
+                          request: HttpRequest, request_id: string,
+                          started: int, route: string, operation_id: string,
+                          response: string) {
+  let path = http_target_path(request.target);
+  let extra = dbmesh_cors_headers(cfg, request.headers, false);
+  let rate = dbmesh_rate_headers(cfg, false);
+  let e = 0;
+  while e < len(rate) { push(ref extra, get(ref rate, e)); e = e + 1; }
+  let out = dbmesh_inject_headers(response, extra);
+  let status = dbmesh_response_status(out);
+  let ignored = http_write_all_with_timeout(ref socket, out, 5000);
+  dbmesh_metrics_record(route, status, dbmesh_now_ms() - started);
+  dbmesh_log_request("provider", request_id, request.method, path, route,
+                     status, dbmesh_now_ms() - started, cfg.dataset,
+                     operation_id);
+}
+
+fn dbmesh_live_handle(ref socket: file, cfg: SourceConfig, sess_db: int,
+                      ref sess_sock: file, request: HttpRequest,
+                      request_id: string, started: int) {
   dbmesh_metrics_ensure_start();
-  let started = dbmesh_now_ms();
-  let request = http_read_request_with_limits(ref socket, 65536, 1048576,
-                                               5000);
-  let request_id = dbmesh_request_id(request.headers, started);
-  if !http_request_ok(request) {
-    let response = dbmesh_error_response(400, "BAD_REQUEST",
-                                         request.target);
-    let ignored = http_write_all_with_timeout(ref socket, response, 5000);
-    dbmesh_metrics_record("bad_request", 400, dbmesh_now_ms() - started);
-    dbmesh_log_request("provider", request_id, request.method, "",
-                       "bad_request", 400, dbmesh_now_ms() - started,
-                       cfg.dataset, "");
+  let path = http_target_path(request.target);
+  let route = "session";
+  if request.method == "OPTIONS" {
+    let preflight = dbmesh_preflight_response(cfg, request.headers);
+    let ignored = http_write_all_with_timeout(ref socket, preflight, 5000);
+    dbmesh_metrics_record(route, 204, dbmesh_now_ms() - started);
+    dbmesh_log_request("provider", request_id, request.method, path, route,
+                       204, dbmesh_now_ms() - started, cfg.dataset, "");
     return;
   }
+  if !dbmesh_rate_check(cfg, request.headers) {
+    let limited = dbmesh_rate_limit_response(cfg, request.headers);
+    let ignored = http_write_all_with_timeout(ref socket, limited, 5000);
+    dbmesh_metrics_record(route, 429, dbmesh_now_ms() - started);
+    dbmesh_log_request("provider", request_id, request.method, path, route,
+                       429, dbmesh_now_ms() - started, cfg.dataset, "");
+    return;
+  }
+  let response = "";
+  if !dbmesh_authenticated(cfg, request.headers) {
+    response = dbmesh_unauthorized();
+  } else if request.method == "POST" && path == "/v1/transaction/sessions" {
+    response = dbmesh_live_open(cfg, sess_db, ref sess_sock);
+  } else if text_starts_with(path, "/v1/transaction/sessions/") {
+    let sid = dbmesh_session_id(path);
+    let sop = dbmesh_session_op(path);
+    if request.method == "POST" && sop == "query" {
+      response = dbmesh_live_query(cfg, sess_db, ref sess_sock, sid,
+                                   request.body);
+    } else if request.method == "POST" && sop == "commit" {
+      response = dbmesh_live_commit(cfg, sess_db, ref sess_sock, sid);
+    } else if request.method == "DELETE" && sop == "" {
+      response = dbmesh_live_delete(cfg, sess_db, ref sess_sock, sid);
+    } else {
+      response = dbmesh_error_response(405, "METHOD_NOT_ALLOWED",
+                                       "method not allowed");
+    }
+  } else {
+    response = dbmesh_error_response(404, "NOT_FOUND", "route not found");
+  }
+  dbmesh_finish_response(ref socket, cfg, request, request_id, started, route,
+                         "", response);
+}
+
+fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
+                 token: string, request: HttpRequest, request_id: string,
+                 started: int) {
+  dbmesh_metrics_ensure_start();
   let path = http_target_path(request.target);
   let query = http_target_query(request.target);
   let dataset_route = dbmesh_dataset_route(path, cfg.dataset);
@@ -4776,29 +4828,6 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     } else {
       response = dbmesh_sql_query(cfg, request.body);
     }
-  } else if request.method == "POST" && path == "/v1/transaction/sessions" {
-    if !dbmesh_authenticated(cfg, request.headers) {
-      response = dbmesh_unauthorized();
-    } else {
-      response = dbmesh_session_open(cfg);
-    }
-  } else if text_starts_with(path, "/v1/transaction/sessions/") {
-    if !dbmesh_authenticated(cfg, request.headers) {
-      response = dbmesh_unauthorized();
-    } else {
-      let sid = dbmesh_session_id(path);
-      let sop = dbmesh_session_op(path);
-      if request.method == "POST" && sop == "query" {
-        response = dbmesh_session_query(cfg, sid, request.body);
-      } else if request.method == "POST" && sop == "commit" {
-        response = dbmesh_session_commit(cfg, sid);
-      } else if request.method == "DELETE" && sop == "" {
-        response = dbmesh_session_delete(sid);
-      } else {
-        response = dbmesh_error_response(405, "METHOD_NOT_ALLOWED",
-                                         "method not allowed");
-      }
-    }
   } else if request.method == "POST" && path == "/v1/exec" {
     if !dbmesh_authenticated(cfg, request.headers) {
       response = dbmesh_unauthorized();
@@ -4881,17 +4910,8 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else {
     response = dbmesh_error_response(404, "NOT_FOUND", "dataset not found");
   }
-  let extra = dbmesh_cors_headers(cfg, request.headers, false);
-  let rate = dbmesh_rate_headers(cfg, false);
-  let e = 0;
-  while e < len(rate) { push(ref extra, get(ref rate, e)); e = e + 1; }
-  response = dbmesh_inject_headers(response, extra);
-  let status = dbmesh_response_status(response);
-  let ignored = http_write_all_with_timeout(ref socket, response, 5000);
-  dbmesh_metrics_record(route, status, dbmesh_now_ms() - started);
-  dbmesh_log_request("provider", request_id, request.method, path, route,
-                     status, dbmesh_now_ms() - started, cfg.dataset,
-                     operation_id);
+  dbmesh_finish_response(ref socket, cfg, request, request_id, started, route,
+                         operation_id, response);
 }
 
 // --------------------------------------------------------------- registry
@@ -6140,6 +6160,46 @@ fn dbmesh_probe_table(cfg: SourceConfig) -> bool {
   return db_result_ok(ref result);
 }
 
+fn dbmesh_serve_loop(ref listener: file, cfg: SourceConfig, wdb: int,
+                     sess_db: int, ref sess_sock: file) {
+  print("dbmesh: listening on 127.0.0.1:" + str(cfg.port));
+  while true {
+    match net_accept(listener) {
+      Result.Ok(socket) => {
+        let started = dbmesh_now_ms();
+        let request = http_read_request_with_limits(ref socket, 65536,
+                                                     1048576, 5000);
+        let request_id = dbmesh_request_id(request.headers, started);
+        if !http_request_ok(request) {
+          let response = dbmesh_error_response(400, "BAD_REQUEST",
+                                               request.target);
+          let ignored = http_write_all_with_timeout(ref socket, response,
+                                                    5000);
+          dbmesh_metrics_record("bad_request", 400,
+                                dbmesh_now_ms() - started);
+          dbmesh_log_request("provider", request_id, request.method, "",
+                             "bad_request", 400, dbmesh_now_ms() - started,
+                             cfg.dataset, "");
+        } else {
+          let path = http_target_path(request.target);
+          if text_starts_with(path, "/v1/transaction/sessions") {
+            dbmesh_live_handle(ref socket, cfg, sess_db, ref sess_sock,
+                               request, request_id, started);
+          } else {
+            dbmesh_handle(ref socket, cfg, wdb, cfg.token, request,
+                          request_id, started);
+          }
+        }
+        close(socket);
+      }
+      Result.Err(error) => {
+        print("dbmesh: accept failed: " + error);
+        break;
+      }
+    }
+  }
+}
+
 fn dbmesh_serve(config_path: string) {
   let cfg = dbmesh_config_load(config_path);
   dbmesh_oidc_prepare(cfg);
@@ -6218,18 +6278,35 @@ fn dbmesh_serve(config_path: string) {
   let address = dbmesh_loopback();
   match net_listen(address, cfg.port) {
     Result.Ok(listener) => {
-      print("dbmesh: listening on 127.0.0.1:" + str(cfg.port));
-      while true {
-        match net_accept(listener) {
-          Result.Ok(socket) => {
-            dbmesh_handle(ref socket, cfg, wdb, cfg.token);
-            close(socket);
+      if cfg.kind == "postgres" {
+        match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                         cfg.database) {
+          Result.Ok(conn) => {
+            dbmesh_serve_loop(ref listener, cfg, wdb, 0, ref conn);
           }
           Result.Err(error) => {
-            print("dbmesh: accept failed: " + error);
-            break;
+            print("dbmesh: session connection failed: " + error);
           }
         }
+      } else if cfg.kind == "mysql" || cfg.kind == "mariadb" {
+        match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                            cfg.database) {
+          Result.Ok(conn) => {
+            dbmesh_serve_loop(ref listener, cfg, wdb, 0, ref conn);
+          }
+          Result.Err(error) => {
+            print("dbmesh: session connection failed: " + error);
+          }
+        }
+      } else {
+        let sess_db = 0;
+        if cfg.kind == "sqlite" {
+          sess_db = sqlite_open(cfg.sqlite);
+        }
+        let session_sock = open(cfg.sqlite, "r");
+        dbmesh_serve_loop(ref listener, cfg, wdb, sess_db,
+                          ref session_sock);
+        if sess_db != 0 { sqlite_close(sess_db); }
       }
       close(listener);
       if wdb != 0 { sqlite_close(wdb); }
@@ -8094,6 +8171,130 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
   let signature = ed25519_sign(seed, bytes(message));
   print(text_hex_encode_string(signature));
 }
+fn main() {
+  let argv = args();
+  if len(argv) < 1 {
+    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | local-write SINK BODY | offline-start SINK GRANT_ID | offline-end SINK GRANT_ID | audit SINK [LIMIT] | audit-status SINK | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
+    return;
+  }
+  let command = get(ref argv, 0);
+  if command == "serve" {
+    let config = dbmesh_pos(argv, 1, "provider.conf");
+    dbmesh_serve(config);
+  } else if command == "sync" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let sink = dbmesh_pos(argv, 2, "sink.db");
+    let token = dbmesh_pos(argv, 3, "");
+    if dbmesh_sync(int(port_text), sink, token) { print("dbmesh: sync ok"); }
+  } else if command == "status" {
+    dbmesh_consumer_status(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+  } else if command == "verify" {
+    let ok = dbmesh_verify(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+    if !ok { exit(1); }
+  } else if command == "compact" {
+    dbmesh_compact(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+  } else if command == "sync-daemon" {
+    dbmesh_sync_daemon(dbmesh_config_load(dbmesh_pos(argv, 1, "daemon.conf")));
+  } else if command == "sync-config" {
+    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf"));
+    if dbmesh_sync_cfg(cfg) { print("dbmesh: sync ok"); }
+  } else if command == "registry-serve" {
+    dbmesh_registry_serve(dbmesh_config_load(dbmesh_pos(argv, 1, "registry.conf")));
+  } else if command == "registry-crawl" {
+    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "registry.conf"));
+    if dbmesh_registry_crawl(cfg) { print("dbmesh: registry crawl ok"); }
+    else { print("dbmesh: registry crawl finished with errors"); }
+  } else if command == "dump-config" {
+    dbmesh_dump_cfg(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+  } else if command == "ed25519-pub" {
+    dbmesh_ed25519_pub(dbmesh_pos(argv, 1, ""));
+  } else if command == "ed25519-sign" {
+    dbmesh_ed25519_sign(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""));
+  } else if command == "seed" {
+    dbmesh_seed_source(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "seed-large" {
+    dbmesh_seed_large(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "evolve-add" {
+    dbmesh_evolve_add(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "evolve-rename" {
+    dbmesh_evolve_rename(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "schema-show" {
+    dbmesh_schema_show(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "schema-row" {
+    dbmesh_schema_row(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "count" {
+    dbmesh_count(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "mutate" {
+    dbmesh_mutate_source(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "dump" {
+    dbmesh_dump(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "post" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let token = dbmesh_pos(argv, 2, "");
+    let body = dbmesh_pos(argv, 3, "{}");
+    dbmesh_post(int(port_text), token, body);
+  } else if command == "operate" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let token = dbmesh_pos(argv, 2, "");
+    let body = dbmesh_pos(argv, 3, "{}");
+    dbmesh_post_path(int(port_text), "/v1/operations", token, body);
+  } else if command == "grant-issue" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let token = dbmesh_pos(argv, 2, "");
+    let grant_id = dbmesh_pos(argv, 3, "og-1");
+    dbmesh_grant_issue(int(port_text), token, grant_id);
+  } else if command == "outbox-post" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let token = dbmesh_pos(argv, 2, "");
+    let body = dbmesh_pos(argv, 3, "{}");
+    dbmesh_outbox_post(int(port_text), token, body);
+  } else if command == "offline-start" {
+    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
+                          dbmesh_pos(argv, 2, ""), true);
+  } else if command == "offline-end" {
+    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
+                          dbmesh_pos(argv, 2, ""), false);
+  } else if command == "audit" {
+    let limit = int(dbmesh_pos(argv, 2, "100"));
+    if limit < 1 { limit = 1; }
+    if limit > 500 { limit = 500; }
+    dbmesh_audit_show(dbmesh_pos(argv, 1, ""), limit);
+  } else if command == "audit-status" {
+    dbmesh_audit_status(dbmesh_pos(argv, 1, ""));
+  } else if command == "local-write" {
+    let ok = dbmesh_local_write(dbmesh_pos(argv, 1, ""),
+                                dbmesh_pos(argv, 2, "{}"));
+    if !ok { exit(1); }
+  } else if command == "outbox-add-ttl" {
+    dbmesh_outbox_add_ttl(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""),
+                          int(dbmesh_pos(argv, 3, "0")));
+  } else if command == "outbox-add" {
+    dbmesh_outbox_add(dbmesh_pos(argv, 1, "sink.db"),
+                      dbmesh_pos(argv, 2, "event-1"));
+  } else if command == "outbox-pending" {
+    dbmesh_outbox_pending(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "outbox-status" {
+    dbmesh_outbox_status(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "outbox-show" {
+    dbmesh_outbox_show(dbmesh_pos(argv, 1, "sink.db"));
+  } else if command == "outbox-claim" {
+    let sink = dbmesh_pos(argv, 1, "sink.db");
+    let lease_ms = int(dbmesh_pos(argv, 2, "30000"));
+    dbmesh_outbox_claim_cmd(sink, lease_ms);
+  } else if command == "outbox-flush-config" {
+    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "outbox.conf"));
+    let ignored = dbmesh_outbox_flush_cfg(cfg);
+  } else if command == "inbox-count" {
+    dbmesh_inbox_count(dbmesh_pos(argv, 1, "source.db"));
+  } else if command == "outbox-flush" {
+    let port_text = dbmesh_pos(argv, 1, "18580");
+    let sink = dbmesh_pos(argv, 2, "sink.db");
+    let token = dbmesh_pos(argv, 3, "");
+    dbmesh_outbox_flush(int(port_text), sink, token);
+  } else {
+    print("dbmesh: unknown command " + command);
+  }
+}
 // NOTE: keep the SQL CRUD block near the end of the file. The
 // seed-release macOS backend mislabels a data->code relocation when
 // these functions are emitted before the provider handlers
@@ -8746,132 +8947,155 @@ fn dbmesh_batch_run(cfg: SourceConfig, body: string, force_tx: bool) -> string {
   return dbmesh_batch_sqlite(target, ref doc, stmts, tx);
 }
 
-fn dbmesh_session_is_dead(id: string) -> bool {
-  let i = 0;
-  while i < len(g_sess_dead) {
-    if get(ref g_sess_dead, i) == id { return true; }
-    i = i + 1;
+fn dbmesh_live_rollback(sess_db: int, ref sess_sock: file) {
+  if g_live_active != 1 { return; }
+  if g_live_kind == "sqlite" {
+    if sess_db != 0 { let ignored = sqlite_exec(sess_db, "rollback"); }
+  } else if g_live_kind == "postgres" {
+    let ignored = pg_query(ref sess_sock, "rollback");
+  } else if g_live_kind == "mysql" || g_live_kind == "mariadb" {
+    let ignored = mysql_query(ref sess_sock, "rollback");
   }
-  return false;
+  g_live_active = 0;
+  g_live_id = "";
+  g_live_ts = 0;
+  g_live_kind = "";
 }
 
-fn dbmesh_session_find(id: string, ttl_ms: int) -> int {
-  if dbmesh_session_is_dead(id) { return -1; }
-  let now = dbmesh_wall_ms();
-  let i = 0;
-  while i < len(g_sess_ids) {
-    if get(ref g_sess_ids, i) == id {
-      if now - get(ref g_sess_ts, i) > ttl_ms { return -2; }
-      return i;
+fn dbmesh_live_sweep(cfg: SourceConfig, sess_db: int, ref sess_sock: file) {
+  if g_live_active != 1 { return; }
+  let ttl = cfg.sql_session_ttl_ms;
+  if ttl < 1 { ttl = 1; }
+  if dbmesh_wall_ms() - g_live_ts > ttl {
+    dbmesh_live_rollback(sess_db, ref sess_sock);
+  }
+}
+
+fn dbmesh_live_open(cfg: SourceConfig, sess_db: int,
+                    ref sess_sock: file) -> string {
+  dbmesh_live_sweep(cfg, sess_db, ref sess_sock);
+  if cfg.kind == "edge" {
+    return dbmesh_error_response(501, "NOT_IMPLEMENTED",
+                                 "edge is read-only");
+  }
+  if g_live_active == 1 {
+    return dbmesh_error_response(409, "SESSION_BUSY",
+                                 "another interactive session is active");
+  }
+  let begun = db_result_empty();
+  if cfg.kind == "sqlite" {
+    if sess_db == 0 {
+      return dbmesh_error_response(503, "SESSION_UNAVAILABLE",
+                                   "sqlite session handle is not open");
     }
-    i = i + 1;
+    begun = sqlite_exec(sess_db, "begin immediate");
+  } else if cfg.kind == "postgres" {
+    begun = pg_query(ref sess_sock, "begin");
+  } else if cfg.kind == "mysql" || cfg.kind == "mariadb" {
+    begun = mysql_query(ref sess_sock, "begin");
+  } else {
+    return dbmesh_error_response(501, "NOT_IMPLEMENTED",
+                                 "sessions are not available");
   }
-  return -1;
-}
-
-fn dbmesh_session_live_count(ttl_ms: int) -> int {
+  if !db_result_ok(ref begun) { return dbmesh_sql_db_error(ref begun); }
+  g_live_seq = g_live_seq + 1;
   let now = dbmesh_wall_ms();
-  let n = 0;
-  let i = 0;
-  while i < len(g_sess_ids) {
-    let id = get(ref g_sess_ids, i);
-    if !dbmesh_session_is_dead(id) && now - get(ref g_sess_ts, i) <= ttl_ms {
-      n = n + 1;
-    }
-    i = i + 1;
-  }
-  return n;
-}
-
-fn dbmesh_session_pending_count(id: string) -> int {
-  let n = 0;
-  let i = 0;
-  while i < len(g_pend_ids) {
-    if get(ref g_pend_ids, i) == id { n = n + 1; }
-    i = i + 1;
-  }
-  return n;
-}
-
-fn dbmesh_session_open(cfg: SourceConfig) -> string {
-  if dbmesh_session_live_count(cfg.sql_session_ttl_ms) >= 1000 {
-    return dbmesh_error_response(503, "SESSION_LIMIT",
-                                 "too many open sessions");
-  }
-  g_sess_seq = g_sess_seq + 1;
-  let now = dbmesh_wall_ms();
-  let id = "sess-" + str(now) + "-" + str(g_sess_seq);
-  push(ref g_sess_ids, id);
-  push(ref g_sess_ts, now);
+  g_live_id = "live-" + str(now) + "-" + str(g_live_seq);
+  g_live_ts = now;
+  g_live_kind = cfg.kind;
+  g_live_active = 1;
   return dbmesh_json_response(200, "OK",
-      "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"expires_in_ms\":" + str(cfg.sql_session_ttl_ms) + "}");
+      "{\"session_id\":" + dbmesh_json_quote(g_live_id) +
+      ",\"mode\":\"interactive\",\"expires_in_ms\":" +
+      str(cfg.sql_session_ttl_ms) + "}");
 }
 
-fn dbmesh_session_statement(body: string) -> string {
+fn dbmesh_live_query(cfg: SourceConfig, sess_db: int, ref sess_sock: file,
+                     id: string, body: string) -> string {
+  dbmesh_live_sweep(cfg, sess_db, ref sess_sock);
+  if g_live_active != 1 || g_live_id != id {
+    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
+                                 "session not found or expired");
+  }
   let doc = json_new();
   json_parse_into(ref doc, body);
   let sql_idx = json_object_get(ref doc, 0, "sql");
   if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
-  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 { return ""; }
-  return body;
-}
-
-fn dbmesh_session_query(cfg: SourceConfig, id: string, body: string) -> string {
-  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
-  if idx < 0 {
-    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
-                                 "session not found or expired");
-  }
-  let stmt = dbmesh_session_statement(body);
-  if stmt == "" {
+  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
     return dbmesh_error_response(400, "SQL_REQUIRED",
                                  "sql (or query) is required");
   }
-  let queued = dbmesh_session_pending_count(id);
-  if queued >= cfg.sql_max_batch {
-    return dbmesh_error_response(400, "BATCH_TOO_LARGE",
-        "session holds at most " + str(cfg.sql_max_batch) + " statements");
+  let sql = json_string(ref doc, sql_idx);
+  let requested = dbmesh_sql_requested_dialect(cfg);
+  let backend = dbmesh_sql_backend_dialect(cfg);
+  if requested != "auto" && requested != backend {
+    return dbmesh_error_response(400, "DIALECT_MISMATCH",
+        "requested dialect " + requested + " but backend is " + backend);
   }
-  push(ref g_pend_ids, id);
-  push(ref g_pend_stmts, stmt);
+  if (cfg.tenant_column != "" || len(cfg.policy_columns) > 0) &&
+     !cfg.sql_bypass_policies {
+    return dbmesh_error_response(400, "SQL_POLICY_CONFLICT",
+        "SQL runs against the base table and bypasses row/column policies; " +
+        "set sql_bypass_policies=1 to allow");
+  }
+  let check = dbmesh_sql_exec_check(cfg, sql);
+  if check != "" {
+    return dbmesh_error_response(400, check, "statement is not allowed");
+  }
+  let params = dbmesh_sql_params(ref doc, 0);
+  let statement = dbmesh_sql_qmark(sql);
+  let result = db_result_empty();
+  if cfg.kind == "sqlite" {
+    result = sqlite_run(sess_db, statement, params);
+  } else if cfg.kind == "postgres" {
+    result = pg_run(ref sess_sock, dbmesh_pg_sql(statement), params);
+  } else {
+    result = mysql_run(ref sess_sock, statement, params);
+  }
+  if !db_result_ok(ref result) { return dbmesh_sql_db_error(ref result); }
+  g_live_ts = dbmesh_wall_ms();
   return dbmesh_json_response(200, "OK",
-      "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"queued\":" + str(queued + 1) + "}");
+      "{\"success\":true,\"mode\":\"interactive\",\"data\":" +
+      dbmesh_sql_result_json(cfg, ref result) + "}");
 }
 
-fn dbmesh_session_commit(cfg: SourceConfig, id: string) -> string {
-  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
-  if idx < 0 {
+fn dbmesh_live_commit(cfg: SourceConfig, sess_db: int, ref sess_sock: file,
+                      id: string) -> string {
+  dbmesh_live_sweep(cfg, sess_db, ref sess_sock);
+  if g_live_active != 1 || g_live_id != id {
     return dbmesh_error_response(404, "SESSION_NOT_FOUND",
                                  "session not found or expired");
   }
-  let stmts = "[";
-  let n = 0;
-  let i = 0;
-  while i < len(g_pend_ids) {
-    if get(ref g_pend_ids, i) == id {
-      if n > 0 { stmts = stmts + ","; }
-      stmts = stmts + get(ref g_pend_stmts, i);
-      n = n + 1;
-    }
-    i = i + 1;
+  let committed = db_result_empty();
+  if g_live_kind == "sqlite" {
+    committed = sqlite_exec(sess_db, "commit");
+  } else if g_live_kind == "postgres" {
+    committed = pg_query(ref sess_sock, "commit");
+  } else {
+    committed = mysql_query(ref sess_sock, "commit");
   }
-  stmts = stmts + "]";
-  push(ref g_sess_dead, id);
-  if n == 0 {
-    return dbmesh_error_response(400, "BAD_REQUEST",
-                                 "session has no statements");
+  g_live_active = 0;
+  g_live_id = "";
+  g_live_ts = 0;
+  g_live_kind = "";
+  if !db_result_ok(ref committed) {
+    return dbmesh_sql_db_error(ref committed);
   }
-  let wrapped = "{\"statements\":" + stmts + ",\"transaction\":true}";
-  return dbmesh_batch_run(cfg, wrapped, true);
+  return dbmesh_json_response(200, "OK",
+      "{\"success\":true,\"mode\":\"interactive\",\"committed\":true}");
 }
 
-fn dbmesh_session_delete(id: string) -> string {
-  push(ref g_sess_dead, id);
+fn dbmesh_live_delete(cfg: SourceConfig, sess_db: int, ref sess_sock: file,
+                      id: string) -> string {
+  dbmesh_live_sweep(cfg, sess_db, ref sess_sock);
+  if g_live_active != 1 || g_live_id != id {
+    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
+                                 "session not found or expired");
+  }
+  dbmesh_live_rollback(sess_db, ref sess_sock);
   return dbmesh_json_response(200, "OK",
       "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"rolled_back\":true}");
+      ",\"mode\":\"interactive\",\"rolled_back\":true}");
 }
 
 fn dbmesh_session_id(path: string) -> string {
@@ -8909,8 +9133,8 @@ fn dbmesh_openapi_json() -> string {
     + "\"/v1/exec\":{\"post\":{\"summary\":\"Parameterized SQL (read/write)\"}},"
     + "\"/v1/batch\":{\"post\":{\"summary\":\"Batch statements\"}},"
     + "\"/v1/transaction\":{\"post\":{\"summary\":\"Transactional batch\"}},"
-    + "\"/v1/transaction/sessions\":{\"post\":{\"summary\":\"Open a deferred session\"}},"
-    + "\"/v1/transaction/sessions/{id}/query\":{\"post\":{\"summary\":\"Queue a statement\"}},"
+    + "\"/v1/transaction/sessions\":{\"post\":{\"summary\":\"Open an interactive session\"}},"
+    + "\"/v1/transaction/sessions/{id}/query\":{\"post\":{\"summary\":\"Execute a statement in the session\"}},"
     + "\"/v1/transaction/sessions/{id}/commit\":{\"post\":{\"summary\":\"Commit a session\"}},"
     + "\"/v1/transaction/sessions/{id}\":{\"delete\":{\"summary\":\"Rollback a session\"}},"
     + "\"/v1/datasets\":{\"get\":{\"summary\":\"Mounted datasets\"}},"
@@ -8975,127 +9199,3 @@ fn dbmesh_dataset_sql_op(path: string) -> string {
   return rest[slash + 1..len(rest)];
 }
 
-fn main() {
-  let argv = args();
-  if len(argv) < 1 {
-    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | local-write SINK BODY | offline-start SINK GRANT_ID | offline-end SINK GRANT_ID | audit SINK [LIMIT] | audit-status SINK | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
-    return;
-  }
-  let command = get(ref argv, 0);
-  if command == "serve" {
-    let config = dbmesh_pos(argv, 1, "provider.conf");
-    dbmesh_serve(config);
-  } else if command == "sync" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let sink = dbmesh_pos(argv, 2, "sink.db");
-    let token = dbmesh_pos(argv, 3, "");
-    if dbmesh_sync(int(port_text), sink, token) { print("dbmesh: sync ok"); }
-  } else if command == "status" {
-    dbmesh_consumer_status(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
-  } else if command == "verify" {
-    let ok = dbmesh_verify(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
-    if !ok { exit(1); }
-  } else if command == "compact" {
-    dbmesh_compact(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
-  } else if command == "sync-daemon" {
-    dbmesh_sync_daemon(dbmesh_config_load(dbmesh_pos(argv, 1, "daemon.conf")));
-  } else if command == "sync-config" {
-    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf"));
-    if dbmesh_sync_cfg(cfg) { print("dbmesh: sync ok"); }
-  } else if command == "registry-serve" {
-    dbmesh_registry_serve(dbmesh_config_load(dbmesh_pos(argv, 1, "registry.conf")));
-  } else if command == "registry-crawl" {
-    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "registry.conf"));
-    if dbmesh_registry_crawl(cfg) { print("dbmesh: registry crawl ok"); }
-    else { print("dbmesh: registry crawl finished with errors"); }
-  } else if command == "dump-config" {
-    dbmesh_dump_cfg(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
-  } else if command == "ed25519-pub" {
-    dbmesh_ed25519_pub(dbmesh_pos(argv, 1, ""));
-  } else if command == "ed25519-sign" {
-    dbmesh_ed25519_sign(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""));
-  } else if command == "seed" {
-    dbmesh_seed_source(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "seed-large" {
-    dbmesh_seed_large(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "evolve-add" {
-    dbmesh_evolve_add(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "evolve-rename" {
-    dbmesh_evolve_rename(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "schema-show" {
-    dbmesh_schema_show(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "schema-row" {
-    dbmesh_schema_row(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "count" {
-    dbmesh_count(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "mutate" {
-    dbmesh_mutate_source(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "dump" {
-    dbmesh_dump(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "post" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let token = dbmesh_pos(argv, 2, "");
-    let body = dbmesh_pos(argv, 3, "{}");
-    dbmesh_post(int(port_text), token, body);
-  } else if command == "operate" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let token = dbmesh_pos(argv, 2, "");
-    let body = dbmesh_pos(argv, 3, "{}");
-    dbmesh_post_path(int(port_text), "/v1/operations", token, body);
-  } else if command == "grant-issue" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let token = dbmesh_pos(argv, 2, "");
-    let grant_id = dbmesh_pos(argv, 3, "og-1");
-    dbmesh_grant_issue(int(port_text), token, grant_id);
-  } else if command == "outbox-post" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let token = dbmesh_pos(argv, 2, "");
-    let body = dbmesh_pos(argv, 3, "{}");
-    dbmesh_outbox_post(int(port_text), token, body);
-  } else if command == "offline-start" {
-    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
-                          dbmesh_pos(argv, 2, ""), true);
-  } else if command == "offline-end" {
-    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
-                          dbmesh_pos(argv, 2, ""), false);
-  } else if command == "audit" {
-    let limit = int(dbmesh_pos(argv, 2, "100"));
-    if limit < 1 { limit = 1; }
-    if limit > 500 { limit = 500; }
-    dbmesh_audit_show(dbmesh_pos(argv, 1, ""), limit);
-  } else if command == "audit-status" {
-    dbmesh_audit_status(dbmesh_pos(argv, 1, ""));
-  } else if command == "local-write" {
-    let ok = dbmesh_local_write(dbmesh_pos(argv, 1, ""),
-                                dbmesh_pos(argv, 2, "{}"));
-    if !ok { exit(1); }
-  } else if command == "outbox-add-ttl" {
-    dbmesh_outbox_add_ttl(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""),
-                          int(dbmesh_pos(argv, 3, "0")));
-  } else if command == "outbox-add" {
-    dbmesh_outbox_add(dbmesh_pos(argv, 1, "sink.db"),
-                      dbmesh_pos(argv, 2, "event-1"));
-  } else if command == "outbox-pending" {
-    dbmesh_outbox_pending(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "outbox-status" {
-    dbmesh_outbox_status(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "outbox-show" {
-    dbmesh_outbox_show(dbmesh_pos(argv, 1, "sink.db"));
-  } else if command == "outbox-claim" {
-    let sink = dbmesh_pos(argv, 1, "sink.db");
-    let lease_ms = int(dbmesh_pos(argv, 2, "30000"));
-    dbmesh_outbox_claim_cmd(sink, lease_ms);
-  } else if command == "outbox-flush-config" {
-    let cfg = dbmesh_config_load(dbmesh_pos(argv, 1, "outbox.conf"));
-    let ignored = dbmesh_outbox_flush_cfg(cfg);
-  } else if command == "inbox-count" {
-    dbmesh_inbox_count(dbmesh_pos(argv, 1, "source.db"));
-  } else if command == "outbox-flush" {
-    let port_text = dbmesh_pos(argv, 1, "18580");
-    let sink = dbmesh_pos(argv, 2, "sink.db");
-    let token = dbmesh_pos(argv, 3, "");
-    dbmesh_outbox_flush(int(port_text), sink, token);
-  } else {
-    print("dbmesh: unknown command " + command);
-  }
-}

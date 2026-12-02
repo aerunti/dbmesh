@@ -34,7 +34,7 @@ explicitly out of scope.
 | Domain handler beyond CRUD (`item.adjust` signed price delta) | delivered |
 | SQL CRUD (`/v1/exec`, parameters, dialect check, `RETURNING`) | delivered |
 | `/v1/batch` and `/v1/transaction` | delivered |
-| Deferred transaction sessions | delivered |
+| Interactive transaction sessions (held connection, mid-session visibility) | delivered |
 | OpenAPI, `/docs` and pg-api-compatible `/pg/v1/query` | delivered |
 | Mounted datasets for the SQL CRUD surface | delivered |
 | HMAC-SHA256/Ed25519 offline grants, allowlist, validity and limit | delivered for `items` and generic datasets |
@@ -100,8 +100,8 @@ column=version|int64
 
 - SQL translation across engines (the dialect is a passthrough check, not a
   translator).
-- Interactive sessions with mid-session snapshot/visibility (sessions are
-  deferred and commit atomically).
+- Multiple concurrent interactive sessions per provider (one is active at a
+  time; a second open returns `SESSION_BUSY`).
 - Two-phase commit or a distributed transaction across mounts.
 - Snapshot/operations/registry over mounts (only the SQL CRUD surface routes).
 - Additional bespoke domain handlers beyond `item.*` (`create/update/delete/adjust`)

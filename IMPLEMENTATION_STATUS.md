@@ -77,7 +77,8 @@
   sources, backed by a transactional idempotency table;
 - SQL CRUD: `/v1/exec` with `?`/`$n` parameters, dialect check, CRUD and
   `RETURNING` on SQLite/PostgreSQL; `/v1/batch` and `/v1/transaction`;
-  deferred sessions; `/openapi.json`, `/docs` and pg-api `/pg/v1/query`;
+  interactive sessions (held connection, mid-session visibility, `SESSION_BUSY`);
+  `/openapi.json`, `/docs` and pg-api `/pg/v1/query`;
   mounted datasets for the SQL surface (`mount=`, `/v1/datasets/<ds>/*`);
 - domain handler `item.adjust` (signed price delta) with idempotency,
   `expected_version`, `NEGATIVE_PRICE`, audit and offline/local-write support;
@@ -310,7 +311,8 @@ pwsh -File tests/sql-crud-e2e.ps1   => ok
 
 Covers /v1/exec (parameters, dialect, CRUD, RETURNING, WHERE guard, dangerous
 functions, multiple statements), /v1/batch and /v1/transaction with rollback,
-deferred sessions, OpenAPI/docs, pg-api /pg/v1/query, write/read-only and policy
+interactive sessions (mid-session visibility, commit, rollback, expiry, SESSION_BUSY),
+OpenAPI/docs, pg-api /pg/v1/query, write/read-only and policy
 guards, and dataset mounts. Linux (SQLite/PostgreSQL/MySQL), Windows and
 macOS arm64 are green. The SQL CRUD block is kept at the end of `main.sd`
 because the seed-release macOS backend mislabels a data->code relocation

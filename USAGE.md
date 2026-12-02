@@ -51,7 +51,7 @@ registry and daemon.
 | `sql_max_affected` | `1000` | rollback a single statement above this |
 | `sql_require_where` | `1` | reject UPDATE/DELETE without `WHERE` |
 | `sql_bypass_policies` | `0` | allow SQL when row/column policies are set |
-| `sql_session_ttl_ms` | `900000` | deferred-session lifetime |
+| `sql_session_ttl_ms` | `900000` | interactive-session lifetime |
 | `sql_max_batch` | `50` | statements per batch/session |
 | `sql_tables` | empty | optional best-effort table allowlist |
 | `mount` | empty | `dataset|kind|dsn[|table]`; repeatable |
@@ -496,7 +496,7 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
 curl ... /v1/transaction   # always one transaction
 ```
 
-Deferred sessions:
+Interactive sessions:
 
 ```sh
 curl -X POST http://127.0.0.1:18585/v1/transaction/sessions
@@ -505,9 +505,11 @@ curl -X POST .../v1/transaction/sessions/<id>/commit
 curl -X DELETE .../v1/transaction/sessions/<id>
 ```
 
-Sessions queue statements and execute them in one transaction on commit; there
-is no mid-session snapshot. They expire after `sql_session_ttl_ms` (default 15
-minutes) and cap at `sql_max_batch` statements.
+The session holds a backend connection and an open transaction for its whole
+life: `/query` executes immediately and sees the session's own uncommitted
+writes. `/commit` commits; `DELETE` rolls back. One interactive session is
+active per provider (a second open returns `409 SESSION_BUSY`); idle sessions
+expire after `sql_session_ttl_ms` (default 15 minutes) and are rolled back.
 
 OpenAPI and pg-api compatibility:
 
