@@ -216,8 +216,9 @@ tabelas; veja [INSTALL.md](INSTALL.md).
 
 - O dataset `items` tem handlers `item.create/update/delete`; handlers de
   domínio arbitrários ainda não existem.
-- Datasets genéricos graváveis exigem `write_mode=central-first` e colunas
-  `id` (int64) e `version` (int64); o payload leva as demais colunas.
+- Datasets genéricos são read-only por padrão; para aceitar escrita usam
+  `write_mode=central-first` e colunas `id` (int64) e `version` (int64), com o
+  payload levando as demais colunas.
 - O snapshot é construído em memória antes do streaming; há limite por rota.
 - mTLS é terminado por um processo separado (`dbmesh-tls-proxy`), não pelo
   binário principal.

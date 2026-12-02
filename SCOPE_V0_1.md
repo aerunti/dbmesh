@@ -70,7 +70,8 @@ column=version|int64
   atribui a próxima versão;
 - grants offline e ingestão de outbox funcionam com `allowed_operations` do
   dataset;
-- a tabela precisa publicar colunas `id` (int64) e `version` (int64).
+- a tabela precisa publicar colunas `id` (int64) e `version` (int64);
+- sem `write_mode`, um dataset genérico continua read-only.
 
 ## Fora do escopo da 0.1
 

@@ -123,6 +123,7 @@ struct SourceConfig {
   role: string;
   access: string;
   write_mode: string;
+  write_mode_set: bool;
   dataset_version: int;
   schema_version: int;
   providers: List[string];
@@ -164,7 +165,7 @@ fn dbmesh_config_default() -> SourceConfig {
                         outbox_max_backoff_ms: 60000,
                         dataset: "items", table: "", primary_key: "id",
                         role: "production", access: "authenticated",
-                        write_mode: "central-first",
+                        write_mode: "central-first", write_mode_set: false,
                         dataset_version: 1,
                         schema_version: 1,
                         providers: providers,
@@ -213,7 +214,10 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "primary_key" { cfg.primary_key = value; }
   else if key == "role" { cfg.role = value; }
   else if key == "access" { cfg.access = value; }
-  else if key == "write_mode" { cfg.write_mode = value; }
+  else if key == "write_mode" {
+    cfg.write_mode = value;
+    cfg.write_mode_set = true;
+  }
   else if key == "dataset_version" { cfg.dataset_version = int(value); }
   else if key == "schema_version" { cfg.schema_version = int(value); }
   else if key == "column" {
@@ -256,6 +260,11 @@ fn dbmesh_config_load(path: string) -> SourceConfig {
   // MariaDB speaks the same wire protocol and SQL surface used here; normalize
   // it onto the mysql driver while keeping the config name distinct.
   if cfg.kind == "mariadb" { cfg.kind = "mysql"; }
+  // The built-in items dataset keeps central-first by default; a generic
+  // dataset is read-only unless its config explicitly opts into writes.
+  if cfg.dataset != "items" && !cfg.write_mode_set {
+    cfg.write_mode = "none";
+  }
   return cfg;
 }
 

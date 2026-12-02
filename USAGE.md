@@ -39,7 +39,7 @@ sink, edge, registry e daemon.
 | `primary_key` | `id` | coluna publicada como chave primária |
 | `role` | `production` | `production`, `reference` ou `edge` |
 | `access` | `authenticated` | metadado de acesso do manifesto |
-| `write_mode` | `central-first` | `central-first` ou `none` |
+| `write_mode` | `central-first` (items) / `none` (genérico) | `central-first` ou `none` |
 | `dataset_version` | `1` | versão publicada do dataset |
 | `schema_version` | `1` | versão do schema (muda → re-snapshot) |
 | `column` | quatro colunas padrão | `nome|tipo`; repetível |
@@ -173,7 +173,8 @@ O provider publica `/v1/datasets/catalog/{schema,snapshot,changes}` e
 `<tabela>_cdc_*`, e o consumer aplica snapshot e mudanças incrementalmente.
 
 Para aceitar escrita central-first, troque `role=production` e
-`write_mode=central-first` e configure `grant_secret` (ou chaves Ed25519). As
+`write_mode=central-first` e configure `grant_secret` (ou chaves Ed25519). Sem
+`write_mode`, um dataset genérico é read-only. As
 operações são `<dataset>.create/update/delete` e o payload leva todas as colunas
 publicadas exceto `version`:
 

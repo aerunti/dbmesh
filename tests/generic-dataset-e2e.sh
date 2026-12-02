@@ -41,7 +41,7 @@ c.commit()
 c.close()
 PY
 
-printf 'kind=sqlite\nsqlite=%s\nport=%s\ntoken=secret\ndataset=catalog\ntable=catalog\nrole=reference\naccess=authenticated\nwrite_mode=none\nschema_version=1\ncolumn=id|int64\ncolumn=sku|text\ncolumn=name|text\ncolumn=price|text\ncolumn=version|int64\n' \
+printf 'kind=sqlite\nsqlite=%s\nport=%s\ntoken=secret\ndataset=catalog\ntable=catalog\nrole=reference\naccess=authenticated\nschema_version=1\ncolumn=id|int64\ncolumn=sku|text\ncolumn=name|text\ncolumn=price|text\ncolumn=version|int64\n' \
   "$SRC" "$PP" >"$P_CONF"
 printf 'kind=sqlite\nsqlite=%s\nport=%s\ntoken=secret\ndataset=catalog\n' "$SINK" "$PP" >"$S_CONF"
 printf 'kind=registry\nsqlite=%s\nport=%s\ntoken=regsecret\nprovider=p1|127.0.0.1:%s|secret|80\n' \
