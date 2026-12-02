@@ -1,148 +1,148 @@
-# DBMesh — Especificação Técnica
+# DBMesh — Technical Specification
 
-- **Produto:** DBMesh
-- **Documento:** Technical Specification
-- **Versão:** 0.1
-- **Status:** draft para revisão
-- **Data:** 2026-12-02
+- **Product:** DBMesh
+- **Document:** Technical Specification
+- **Version:** 0.1
+- **Status:** draft for review
+- **Date:** 2026-12-02
 - **PRD:** `PRD.md`
-- **Pré-requisito bloqueante:** `HTTP_STACK_PREREQUISITES.md`
-- **Escopo do MVP:** SQLite, MySQL e PostgreSQL
-- **Fora do MVP:** Ridge e outros bancos
+- **Blocking prerequisite:** `HTTP_STACK_PREREQUISITES.md`
+- **MVP scope:** SQLite, MySQL and PostgreSQL
+- **Out of MVP:** Ridge and other databases
 
 ---
 
-## 1. Objetivo
+## 1. Objective
 
-Definir a arquitetura, o protocolo, os modelos de dados, as APIs, as regras de
-segurança e o plano de implementação do DBMesh em Seed.
+Define the architecture, protocol, data models, APIs, security rules and
+implementation plan for DBMesh in Seed.
 
-O DBMesh tem dois lados:
+DBMesh has two sides:
 
-- **Provider**: publica datasets de um banco de origem.
-- **Consumer**: assina datasets e mantém réplica/cache local.
+- **Provider**: publishes datasets from a source database.
+- **Consumer**: subscribes to datasets and keeps a local replica/cache.
 
-O caminho padrão é **central-first**. A gravação local antes do central existe
-somente como **contingência offline autorizada**.
-
----
-
-## 2. Princípios de projeto
-
-1. **Não substituir o banco de origem.** O DBMesh é uma camada de contrato,
-   acesso e sincronização.
-2. **Central-first por padrão.** O banco central é a fonte da verdade.
-3. **Reference read-only.** Dados de referência não aceitam escrita de
-   consumidores externos.
-4. **Offline é exceção.** Só com grant, allowlist, limites e auditoria.
-5. **SQL comum, não SQL proprietário.** Um subconjunto canônico é o contrato.
-6. **Snapshot + feed.** Toda réplica é construída por uma base consistente e
-   incrementos ordenados.
-7. **Idempotência em tudo.** Rede é at-least-once; o efeito é exactly-once.
-8. **Sem 2PC por padrão.** Coordenação central ou ownership por chave.
-9. **Sem sharding global no MVP.** O “shard” é o dataset/proprietário.
-10. **Libs reutilizáveis vão para `seed-libs`.** O DBMesh não duplica
-    primitivas genéricas.
+The default path is **central-first**. Writing locally before the central
+database exists only as **authorized offline contingency**.
 
 ---
 
-## 3. Restrições da implementação em Seed
+## 2. Design principles
 
-A especificação assume o subconjunto atual da linguagem e o ecossistema
-`seed-libs`.
+1. **Do not replace the source database.** DBMesh is a contract, access
+   and synchronization layer.
+2. **Central-first by default.** The central database is the source of truth.
+3. **Reference read-only.** Reference data does not accept writes from
+   external consumers.
+4. **Offline is the exception.** Only with grant, allowlist, limits and auditing.
+5. **Common SQL, not proprietary SQL.** A canonical subset is the contract.
+6. **Snapshot + feed.** Every replica is built from a consistent base and
+   ordered increments.
+7. **Idempotency in everything.** The network is at-least-once; the effect is exactly-once.
+8. **No 2PC by default.** Central coordination or ownership by key.
+9. **No global sharding in the MVP.** The “shard” is the dataset/owner.
+10. **Reusable libs go to `seed-libs`.** DBMesh does not duplicate
+    generic primitives.
 
-### 3.1 Limitações relevantes
+---
 
-- Sem traits, generics ou funções de primeira classe.
-- Sem imports condicionais por plataforma.
-- Structs não aceitam campo `bytes` nem `f64` no compilador atual.
-- Listas aninhadas (`List[List[T]]`) não são suportadas; usar lista plana.
-- Funções não retornam `bytes` livremente; retornar variável local ou chamada.
-- FFI: até 6 argumentos, tipos `int`/`bool`/`ptr T`; sem callbacks, varargs,
-  structs por valor ou floats.
-- Windows não oferece `peek8`/`poke8`.
-- Não há `sleep` portátil; agendamento contínuo deve usar sistema operacional
-  ou um timer futuro.
+## 3. Seed implementation constraints
 
-### 3.2 Consequências arquiteturais
+The specification assumes the current subset of the language and the
+`seed-libs` ecosystem.
 
-- O provider e o consumer serão **binários por adapter** no MVP, por exemplo:
+### 3.1 Relevant limitations
+
+- No traits, generics or first-class functions.
+- No conditional imports per platform.
+- Structs do not accept a `bytes` or `f64` field in the current compiler.
+- Nested lists (`List[List[T]]`) are not supported; use a flat list.
+- Functions do not return `bytes` freely; return a local variable or a call.
+- FFI: up to 6 arguments, types `int`/`bool`/`ptr T`; no callbacks, varargs,
+  structs by value or floats.
+- Windows does not offer `peek8`/`poke8`.
+- There is no portable `sleep`; continuous scheduling must use the operating
+  system or a future timer.
+
+### 3.2 Architectural consequences
+
+- The provider and the consumer will be **per-adapter binaries** in the MVP, for example:
   - `dbmesh-provider-sqlite`
   - `dbmesh-provider-mysql`
   - `dbmesh-provider-postgres`
   - `dbmesh-consumer-sqlite`
   - `dbmesh-consumer-mysql`
   - `dbmesh-consumer-postgres`
-- Todo o protocolo, manifesto, sync e outbox fica em libs compartilhadas.
-- Não haverá despacho polimórfico em runtime; o adapter é escolhido em tempo de
-  build/entrada.
-- `sync` será one-shot; `follow` será o mesmo comando agendado por
-  cron/systemd/Task Scheduler no MVP. Um daemon contínuo fica para depois de um
-  timer portátil.
-- Blobs usam hexadecimal no MVP, alinhado ao pacote `db`; base64 pode ser
-  negociado depois.
-- Floats e decimals usam texto exato, alinhado ao `DbValue`.
-- O stack HTTP(S) atual é estático e GET-only; a API do DBMesh depende de
-  melhorias em `seed-libs/http`, `http_tls`, `net` e `tls`, descritas em
+- All protocol, manifest, sync and outbox live in shared libs.
+- There will be no polymorphic runtime dispatch; the adapter is chosen at
+  build/entry time.
+- `sync` will be one-shot; `follow` will be the same command scheduled by
+  cron/systemd/Task Scheduler in the MVP. A continuous daemon is left for after a
+  portable timer.
+- Blobs use hexadecimal in the MVP, aligned with the `db` package; base64 can be
+  negotiated later.
+- Floats and decimals use exact text, aligned with `DbValue`.
+- The current HTTP(S) stack is static and GET-only; the DBMesh API depends on
+  improvements in `seed-libs/http`, `http_tls`, `net` and `tls`, described in
   `HTTP_STACK_PREREQUISITES.md`.
 
 ---
 
-## 4. Arquitetura
+## 4. Architecture
 
 ```text
                     ┌──────────────────────────┐
-                    │  Registry/Index (fase 4) │
+                    │ Registry/Index (phase 4) │
                     │  metadata-only crawl     │
                     └────────────┬─────────────┘
                                  │ manifest
                                  ▼
 ┌──────────────────┐    ┌──────────────────────┐    ┌──────────────────────┐
-│ Banco de origem  │    │ DBMesh Provider      │    │ DBMesh Consumer      │
+│ Source database  │    │ DBMesh Provider      │    │ DBMesh Consumer      │
 │ SQLite/MySQL/PG  │◄──►│ manifest/query/      │◄──►│ resolve/subscribe/   │
 │                  │    │ snapshot/feed/auth   │    │ apply/outbox/status  │
 └──────────────────┘    └──────────────────────┘    └──────────┬───────────┘
                                                                │
                                                                ▼
                                                     ┌──────────────────────┐
-                                                    │ Banco local          │
+                                                    │ Local database       │
                                                     │ SQLite/MySQL/PG      │
                                                     └──────────────────────┘
 ```
 
 ### 4.1 Provider
 
-- roda ao lado do banco de origem (sidecar, systemd, serviço Windows ou processo
-  local);
-- usa credencial read-only para leitura de datasets;
-- usa credencial separada e escopada para operações centrais;
-- expõe manifesto, query, snapshot, changes, operations, outbox, grants e health;
-- aplica auth, rate limit, limites de recursos e SQL gate;
-- não expõe credenciais do banco ao consumidor.
+- runs alongside the source database (sidecar, systemd, Windows service or
+  local process);
+- uses a read-only credential to read datasets;
+- uses a separate, scoped credential for central operations;
+- exposes manifest, query, snapshot, changes, operations, outbox, grants and health;
+- applies auth, rate limit, resource limits and SQL gate;
+- does not expose database credentials to the consumer.
 
 ### 4.2 Consumer
 
-- resolve `dbmesh://...` para endpoint + manifesto;
-- verifica assinatura;
-- baixa snapshot e feed;
-- aplica no banco local;
-- mantém cursor/watermark;
-- mantém outbox local para contingência autorizada;
-- envia operações centrais;
-- expõe status/erros;
-- pode ser CLI, daemon, biblioteca ou job ETL.
+- resolves `dbmesh://...` to endpoint + manifest;
+- verifies the signature;
+- downloads snapshot and feed;
+- applies to the local database;
+- keeps cursor/watermark;
+- keeps a local outbox for authorized contingency;
+- sends central operations;
+- exposes status/errors;
+- can be a CLI, daemon, library or ETL job.
 
 ### 4.3 Registry/Index
 
-- opcional no MVP;
-- lê manifestos públicos;
-- indexa apenas metadados: nome, descrição, schema público, tags, endpoint,
-  licença e versão;
-- nunca indexa dados privados.
+- optional in the MVP;
+- reads public manifests;
+- indexes metadata only: name, description, public schema, tags, endpoint,
+  license and version;
+- never indexes private data.
 
 ---
 
-## 5. Papéis de dados e modos de escrita
+## 5. Data roles and write modes
 
 ### 5.1 `reference`
 
@@ -155,10 +155,10 @@ A especificação assume o subconjunto atual da linguagem e o ecossistema
 }
 ```
 
-- atualizado apenas pelo publisher;
-- consumidor apenas lê/replica;
-- provider não expõe endpoint de escrita para o dataset;
-- banco de origem deve usar usuário read-only.
+- updated only by the publisher;
+- the consumer only reads/replicates;
+- the provider does not expose a write endpoint for the dataset;
+- the source database must use a read-only user.
 
 ### 5.2 `production`
 
@@ -171,10 +171,10 @@ A especificação assume o subconjunto atual da linguagem e o ecossistema
 }
 ```
 
-- escrita via operação de domínio;
-- commit central antes de confirmação;
-- consumidores recebem réplica/cache via feed;
-- sem SQL de escrita arbitrário.
+- write via domain operation;
+- central commit before confirmation;
+- consumers receive a replica/cache via feed;
+- no arbitrary write SQL.
 
 ### 5.3 `edge`
 
@@ -191,61 +191,61 @@ A especificação assume o subconjunto atual da linguagem e o ecossistema
 ```
 
 - normal: central-first;
-- exceção: contingência local autorizada;
-- operações não autorizadas falham ou ficam pendentes.
+- exception: authorized local contingency;
+- unauthorized operations fail or remain pending.
 
-### 5.4 Modos de commit
+### 5.4 Commit modes
 
-| Modo | Finalização | Offline | Uso |
+| Mode | Finalization | Offline | Use |
 |---|---|---|---|
-| `central-first` | central | não | padrão |
-| `online-only` | central/externo | não | cartão, fiscal, unicidade |
-| `offline-authorized` | local com grant | sim | venda em dinheiro, ponto |
-| `owner-final` | nó dono da chave | conforme dono | estoque por loja |
-| `reservation` | central reserva | não para reservar | estoque global |
+| `central-first` | central | no | default |
+| `online-only` | central/external | no | card, fiscal, uniqueness |
+| `offline-authorized` | local with grant | yes | cash sale, POS |
+| `owner-final` | key owner node | per owner | stock per store |
+| `reservation` | central reserves | no for reserving | global stock |
 | `reference` | publisher | n/a | CNPJ/CEP |
 
 ---
 
-## 6. Repositórios, pacotes e reutilização
+## 6. Repositories, packages and reuse
 
-### 6.1 `seed-libs` — reutilizável
+### 6.1 `seed-libs` — reusable
 
-Já existentes e usados:
+Already existing and in use:
 
-- `db` — `DbValue`, `DbResult`, acessores;
+- `db` — `DbValue`, `DbResult`, accessors;
 - `sqlite`, `mysql`, `postgres` — drivers;
-- `http` — servidor/cliente HTTP;
+- `http` — HTTP server/client;
 - `json` — parser/serializer;
-- `net` — TCP/IP, DNS limitado;
+- `net` — TCP/IP, limited DNS;
 - `crypto` — SHA-256, HMAC-SHA256;
 - `text` — base64, hex, splits, int parse;
 - `cli`, `fs`, `log`, `tls`.
 
-Pré-requisito bloqueante — melhorias em `http`/`http_tls`:
+Blocking prerequisite — improvements to `http`/`http_tls`:
 
-- respostas com headers/JSON;
-- primitivas de conexão (target/path/query/url);
-- cliente HTTP com método/headers/body;
-- cliente e servidor HTTPS genéricos;
-- limites configuráveis, streaming/paginação;
-- resolução DNS portátil (ou decisão explícita de IP-only no MVP).
+- responses with headers/JSON;
+- connection primitives (target/path/query/url);
+- HTTP client with method/headers/body;
+- generic HTTPS client and server;
+- configurable limits, streaming/pagination;
+- portable DNS resolution (or an explicit IP-only decision in the MVP).
 
-Detalhes e gates: `HTTP_STACK_PREREQUISITES.md`.
+Details and gates: `HTTP_STACK_PREREQUISITES.md`.
 
-Novos pacotes propostos:
+Proposed new packages:
 
-| Pacote | Responsabilidade | Reutilizável por |
+| Package | Responsibility | Reusable by |
 |---|---|---|
-| `sqlcore` | tokenizer/SQL gate conservador, classificação read-only, tabelas referenciadas, parâmetros | DBMesh, ferramentas SQL, HTTP gateways |
-| `dbschema` | tipos canônicos, schema de dataset, mapeamento PG/MySQL/SQLite | drivers, migradores, ETL |
-| `dbfeed` | `Cursor`, `Watermark`, `Change`, `SnapshotPage`, encode/decode | qualquer replicador/CDC |
-| `dboutbox` | registro, estados, retry/backoff, lease, idempotency key | DBMesh, apps offline, ETL |
-| `auth` | API key hash/compare, Bearer, HMAC request, escopos | gateways HTTP, serviços |
-| `ids` | UUIDv7/ULID, geração e parse | DBMesh, apps |
+| `sqlcore` | conservative tokenizer/SQL gate, read-only classification, referenced tables, parameters | DBMesh, SQL tools, HTTP gateways |
+| `dbschema` | canonical types, dataset schema, PG/MySQL/SQLite mapping | drivers, migrators, ETL |
+| `dbfeed` | `Cursor`, `Watermark`, `Change`, `SnapshotPage`, encode/decode | any replicator/CDC |
+| `dboutbox` | record, states, retry/backoff, lease, idempotency key | DBMesh, offline apps, ETL |
+| `auth` | API key hash/compare, Bearer, HMAC request, scopes | HTTP gateways, services |
+| `ids` | UUIDv7/ULID, generation and parse | DBMesh, apps |
 | `time` | epoch ms, RFC3339 UTC, parse/format | DBMesh, logs, APIs |
 
-Prioridade no MVP:
+MVP priority:
 
 1. `sqlcore`
 2. `dbschema`
@@ -254,11 +254,11 @@ Prioridade no MVP:
 5. `auth`
 6. `ids` + `time`
 
-`retry/backoff` pode começar dentro de `dboutbox` e ser extraído depois.
+`retry/backoff` can start inside `dboutbox` and be extracted later.
 
-### 6.2 `dbmesh` — produto
+### 6.2 `dbmesh` — product
 
-Estrutura sugerida:
+Suggested structure:
 
 ```text
 dbmesh/
@@ -266,11 +266,11 @@ dbmesh/
   PRD.md
   TECHNICAL_SPEC.md
   libs/
-    protocol/        # modelos, rotas, manifesto, erros
-    manifest/        # assinatura, verificação, schema
+    protocol/        # models, routes, manifest, errors
+    manifest/        # signing, verification, schema
     provider/        # dispatcher, auth, rate limit, SQL gate
     consumer/        # resolver, sync, apply, outbox
-    registry/        # índice metadata-only
+    registry/        # metadata-only index
   apps/
     provider-sqlite/
     provider-mysql/
@@ -285,13 +285,13 @@ dbmesh/
     fixtures/
 ```
 
-O protocolo DBMesh é específico do produto. As primitivas genéricas ficam em
-`seed-libs`; o DBMesh não cria cópias internas de `http`, `json`, `crypto`,
-`db` ou dos drivers.
+The DBMesh protocol is product-specific. Generic primitives live in
+`seed-libs`; DBMesh does not create internal copies of `http`, `json`, `crypto`,
+`db` or the drivers.
 
-### 6.3 Dependências de build
+### 6.3 Build dependencies
 
-Cada binário declara em `seed.toml` as dependências locais:
+Each binary declares its local dependencies in `seed.toml`:
 
 ```toml
 [dependencies]
@@ -306,31 +306,31 @@ json = "../../seed-libs/json"
 postgres = "../../seed-libs/postgres"
 ```
 
-No projeto instalado, as libs são vendorizadas sob `src/deps`.
+In the installed project, the libs are vendored under `src/deps`.
 
 ---
 
-## 7. Modelo canônico
+## 7. Canonical model
 
-### 7.1 Tipos
+### 7.1 Types
 
-| Tipo canônico | Semântica | Representação JSON |
+| Canonical type | Semantics | JSON representation |
 |---|---|---|
-| `null` | ausência | `null` |
-| `bool` | booleano | `true/false` |
-| `int64` | inteiro 64-bit | número |
-| `decimal` | decimal exato | string |
+| `null` | absence | `null` |
+| `bool` | boolean | `true/false` |
+| `int64` | 64-bit integer | number |
+| `decimal` | exact decimal | string |
 | `float64` | IEEE-754 | string |
 | `text` | UTF-8 | string |
 | `timestamp` | UTC RFC3339 | string |
-| `date` | data civil | string `YYYY-MM-DD` |
+| `date` | civil date | string `YYYY-MM-DD` |
 | `uuid` | UUID | string |
-| `json` | JSON canônico | objeto/array/valor |
-| `bytea` | bytes | hex minúsculo no MVP |
+| `json` | canonical JSON | object/array/value |
+| `bytea` | bytes | lowercase hex in the MVP |
 
-### 7.2 Mapeamento por banco
+### 7.2 Mapping per database
 
-| Canônico | PostgreSQL | MySQL | SQLite |
+| Canonical | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|
 | int64 | int2/int4/int8 | tiny/small/int/bigint | INTEGER |
 | decimal | numeric | decimal | NUMERIC/TEXT |
@@ -343,18 +343,18 @@ No projeto instalado, as libs são vendorizadas sob `src/deps`.
 | json | json/jsonb | json | TEXT |
 | bytea | bytea | blob/binary | BLOB |
 
-Regras:
+Rules:
 
-- `decimal`, `float64`, `timestamp`, `date`, `uuid` e `json` viajam como texto;
-- `bytea` viaja como hex no MVP;
-- `DbValue` continua com kinds `0 null / 1 int / 2 float / 3 text / 4 blob`;
-- `dbschema` é separado do `DbValue`: schema é contrato, valor é célula.
+- `decimal`, `float64`, `timestamp`, `date`, `uuid` and `json` travel as text;
+- `bytea` travels as hex in the MVP;
+- `DbValue` keeps kinds `0 null / 1 int / 2 float / 3 text / 4 blob`;
+- `dbschema` is separate from `DbValue`: schema is contract, value is cell.
 
 ---
 
-## 8. Manifesto e descoberta
+## 8. Manifest and discovery
 
-### 8.1 Descoberta
+### 8.1 Discovery
 
 ```text
 GET /.well-known/dbmesh.json
@@ -371,10 +371,10 @@ GET /.well-known/dbmesh.json
 }
 ```
 
-Fallback opcional: registro DNS `TXT`/`SVCB` `_dbmesh.acme.example` apontando para
-o `.well-known` ou diretamente para endpoint + hash.
+Optional fallback: a DNS `TXT`/`SVCB` record `_dbmesh.acme.example` pointing to
+the `.well-known` or directly to endpoint + hash.
 
-### 8.2 Manifesto
+### 8.2 Manifest
 
 ```json
 {
@@ -410,68 +410,68 @@ o `.well-known` ou diretamente para endpoint + hash.
 }
 ```
 
-### 8.3 Assinatura
+### 8.3 Signature
 
 MVP:
 
-- `manifest.json` é servido como bytes exatos;
-- `manifest.sig` contém HMAC-SHA256 em hex ou base64;
-- chave compartilhada por canal seguro;
-- `key_id` identifica a chave;
-- o consumidor verifica os bytes antes de parsear.
+- `manifest.json` is served as exact bytes;
+- `manifest.sig` contains HMAC-SHA256 in hex or base64;
+- shared key over a secure channel;
+- `key_id` identifies the key;
+- the consumer verifies the bytes before parsing.
 
-Fase 2:
+Phase 2:
 
-- ECDSA P-256 ou Ed25519 para verificação pública sem segredo compartilhado;
-- rotação de chave e `kid`;
-- transparência de manifestos.
+- ECDSA P-256 or Ed25519 for public verification without a shared secret;
+- key rotation and `kid`;
+- manifest transparency.
 
-Limitação explícita do MVP: HMAC não é verificável por terceiros não confiáveis;
-para datasets públicos multiempresa, isso é insuficiente a longo prazo.
+Explicit MVP limitation: HMAC is not verifiable by untrusted third parties;
+for multi-company public datasets, this is insufficient in the long term.
 
 ---
 
-## 9. Autenticação e autorização
+## 9. Authentication and authorization
 
 ### 9.1 MVP
 
-- `Authorization: Bearer <api-key>` ou `X-DBMesh-Key`.
-- API key armazenada como SHA-256 no provider; comparação constante.
-- Escopos:
+- `Authorization: Bearer <api-key>` or `X-DBMesh-Key`.
+- API key stored as SHA-256 in the provider; constant comparison.
+- Scopes:
   - `dataset:read:<name>`
   - `dataset:write:<name>`
   - `offline:grant`
   - `admin`
-- Conta/tenant com datasets permitidos, rate limit e max connections.
-- TLS obrigatório fora de loopback.
+- Account/tenant with allowed datasets, rate limit and max connections.
+- TLS required outside loopback.
 
-### 9.2 Assinatura de lotes
+### 9.2 Batch signing
 
 - `X-DBMesh-Key`, `X-DBMesh-Timestamp`, `X-DBMesh-Signature`;
-- HMAC-SHA256 sobre método + path + timestamp + corpo exato;
-- janela de replay (ex. 5 min);
-- outbox events também podem ser assinados individualmente.
+- HMAC-SHA256 over method + path + timestamp + exact body;
+- replay window (e.g. 5 min);
+- outbox events can also be signed individually.
 
-### 9.3 Fase 2
+### 9.3 Phase 2
 
 - OIDC/OAuth2;
 - DPoP/mTLS;
 - DID/Verifiable Credentials;
 - per-device credentials;
-- rotação e revogação.
+- rotation and revocation.
 
-### 9.4 Regras
+### 9.4 Rules
 
-- datasets privados não aparecem no manifesto;
-- auth é aplicada no provider, não no cliente;
-- filtros de tenant são server-side;
-- erros não diferenciam “não existe” de “sem permissão” quando isso vazar
-  informação;
-- logs de acesso não incluem segredos nem payload sensível.
+- private datasets do not appear in the manifest;
+- auth is applied at the provider, not at the client;
+- tenant filters are server-side;
+- errors do not distinguish “does not exist” from “no permission” when that would leak
+  information;
+- access logs do not include secrets or sensitive payload.
 
 ---
 
-## 10. API HTTP
+## 10. HTTP API
 
 ### 10.1 Provider
 
@@ -492,7 +492,7 @@ GET  /v1/health
 GET  /v1/status
 ```
 
-### 10.2 Query autenticada
+### 10.2 Authenticated query
 
 ```json
 {
@@ -507,7 +507,7 @@ GET  /v1/status
 }
 ```
 
-Resposta:
+Response:
 
 ```json
 {
@@ -529,9 +529,9 @@ Resposta:
 }
 ```
 
-### 10.3 Query pública
+### 10.3 Public query
 
-Sem SQL arbitrário:
+No arbitrary SQL:
 
 ```json
 {
@@ -544,7 +544,7 @@ Sem SQL arbitrário:
 }
 ```
 
-O provider monta e executa a consulta internamente sobre a view publicada.
+The provider builds and executes the query internally against the published view.
 
 ### 10.4 Snapshot
 
@@ -552,8 +552,8 @@ O provider monta e executa a consulta internamente sobre a view publicada.
 GET /v1/datasets/{name}/snapshot?watermark=...
 ```
 
-Primeira chamada sem `watermark` retorna o watermark atual e a primeira página.
-Resposta:
+The first call without `watermark` returns the current watermark and the first page.
+Response:
 
 ```json
 {
@@ -568,9 +568,9 @@ Resposta:
 }
 ```
 
-- `page_size` limitado pelo manifesto/config;
-- snapshot inteiro deve ser paginado;
-- checksum por página e/ou global.
+- `page_size` limited by the manifest/config;
+- the whole snapshot must be paginated;
+- checksum per page and/or global.
 
 ### 10.5 Changes
 
@@ -601,12 +601,12 @@ GET /v1/datasets/{name}/changes?cursor=...&limit=...
 }
 ```
 
-- `SYNC_TOO_FAR_BEHIND` se cursor < retention_floor;
-- `next_cursor` é opaco;
-- `has_more` evita loop infinito;
-- mudanças ordenadas por versão/commit.
+- `SYNC_TOO_FAR_BEHIND` if cursor < retention_floor;
+- `next_cursor` is opaque;
+- `has_more` avoids an infinite loop;
+- changes ordered by version/commit.
 
-### 10.6 Operations central-first
+### 10.6 Central-first operations
 
 ```json
 {
@@ -618,7 +618,7 @@ GET /v1/datasets/{name}/changes?cursor=...&limit=...
 }
 ```
 
-Resposta:
+Response:
 
 ```json
 {
@@ -653,7 +653,7 @@ Status: `confirmed`, `rejected`, `pending`, `duplicate`.
 }
 ```
 
-Resposta por item:
+Response per item:
 
 ```json
 {
@@ -668,25 +668,25 @@ Resposta por item:
 
 ---
 
-## 11. Provider — componentes
+## 11. Provider — components
 
-### 11.1 Dispatch HTTP
+### 11.1 HTTP dispatch
 
-O `http` atual tem rotas estáticas. O DBMesh implementará um dispatcher próprio:
+The current `http` has static routes. DBMesh will implement its own dispatcher:
 
 1. `http_read_request_with_limits`;
-2. parse do path/método;
+2. path/method parse;
 3. auth;
 4. rate limit;
-5. rota;
-6. resposta JSON;
-7. logging/métricas.
+5. route;
+6. JSON response;
+7. logging/metrics.
 
-Não adicionar nomes à linguagem; usar apenas `http`, `json`, `text`, etc.
+Do not add names to the language; use only `http`, `json`, `text`, etc.
 
 ### 11.2 Source adapter
 
-Contrato lógico por adapter:
+Logical contract per adapter:
 
 ```text
 source_open(config) -> handle
@@ -698,58 +698,58 @@ source_watermark(dataset) -> string
 source_health() -> Health
 ```
 
-Como Seed não tem traits, cada adapter é um módulo/binário separado.
+Since Seed has no traits, each adapter is a separate module/binary.
 
 ### 11.3 Read-only
 
-- PostgreSQL: usuário read-only; `default_transaction_read_only=on`.
-- MySQL: usuário read-only; `SET SESSION TRANSACTION READ ONLY`.
-- SQLite: abrir com flags read-only; adicionar `sqlite_open_readonly` ao
-  `seed-libs/sqlite` se necessário.
+- PostgreSQL: read-only user; `default_transaction_read_only=on`.
+- MySQL: read-only user; `SET SESSION TRANSACTION READ ONLY`.
+- SQLite: open with read-only flags; add `sqlite_open_readonly` to
+  `seed-libs/sqlite` if necessary.
 
 ### 11.4 SQL gate
 
-Responsabilidades:
+Responsibilities:
 
-- remover comentários;
-- garantir uma única statement;
-- classificar `SELECT`/`WITH`/DDL/DML;
-- extrair tabelas/views referenciadas;
-- permitir apenas views publicadas;
-- rejeitar funções perigosas;
-- impor `LIMIT` quando ausente;
-- limitar parâmetros, linhas e bytes;
-- negar `BEGIN/COMMIT/ROLLBACK`, `SET`, `COPY`, `VACUUM`, `ATTACH`, `PRAGMA`
-  perigoso e equivalentes por dialeto.
+- strip comments;
+- ensure a single statement;
+- classify `SELECT`/`WITH`/DDL/DML;
+- extract referenced tables/views;
+- allow only published views;
+- reject dangerous functions;
+- impose `LIMIT` when absent;
+- limit parameters, rows and bytes;
+- deny `BEGIN/COMMIT/ROLLBACK`, `SET`, `COPY`, `VACUUM`, `ATTACH`, dangerous
+  `PRAGMA` and equivalents per dialect.
 
-Implementação MVP em `seed-libs/sqlcore`:
+MVP implementation in `seed-libs/sqlcore`:
 
-- tokenizer conservador;
-- sem parser SQL completo;
-- se não reconhecer com segurança, rejeita;
-- testes de bypass com comentários, aspas, `;`, Unicode, `WITH`.
+- conservative tokenizer;
+- no full SQL parser;
+- if it cannot recognize safely, it rejects;
+- bypass tests with comments, quotes, `;`, Unicode, `WITH`.
 
-### 11.5 Rate limit e concorrência
+### 11.5 Rate limit and concurrency
 
-- chave: conta + dataset + IP;
-- janela fixa ou token bucket;
-- limite de conexões e requisições simultâneas;
+- key: account + dataset + IP;
+- fixed window or token bucket;
+- connection and concurrent request limits;
 - headers `X-RateLimit-Limit`, `Remaining`, `Reset`;
-- 429 com `Retry-After`.
+- 429 with `Retry-After`.
 
-### 11.6 Limites
+### 11.6 Limits
 
-- corpo máximo;
-- timeout de statement;
-- máximo de linhas/bytes;
-- batch de outbox;
-- page size de snapshot;
-- número de parâmetros;
-- profundidade/tamanho de JSON.
+- max body;
+- statement timeout;
+- max rows/bytes;
+- outbox batch;
+- snapshot page size;
+- number of parameters;
+- JSON depth/size.
 
 ---
 
-## 12. Consumer — componentes
+## 12. Consumer — components
 
 ### 12.1 Resolver
 
@@ -757,17 +757,17 @@ Implementação MVP em `seed-libs/sqlcore`:
 resolve("dbmesh://acme.example/catalog")
   → GET https://acme.example/.well-known/dbmesh.json
   → GET manifest
-  → verifica hash/assinatura
-  → retorna datasets + endpoint
+  → verifies hash/signature
+  → returns datasets + endpoint
 ```
 
-Cache local do manifesto com TTL/ETag.
+Local manifest cache with TTL/ETag.
 
 ### 12.2 Sync
 
 ```text
 sync(dataset):
-  if cursor vazio:
+  if cursor empty:
     snapshot()
   changes(cursor)
   apply()
@@ -776,26 +776,26 @@ sync(dataset):
 
 ### 12.3 Apply
 
-Por página/lote:
+Per page/batch:
 
 1. `BEGIN`;
-2. para cada mudança:
-   - `upsert` por chave;
-   - `delete` por chave;
-   - registrar versão aplicada;
-3. atualizar cursor/watermark;
+2. for each change:
+   - `upsert` by key;
+   - `delete` by key;
+   - record the applied version;
+3. update cursor/watermark;
 4. `COMMIT`.
 
-Idempotência:
+Idempotency:
 
-- `upsert` por PK;
-- `delete` idempotente;
-- tabela `_dbmesh_applied` para versões;
-- reaplicação não duplica.
+- `upsert` by PK;
+- idempotent `delete`;
+- `_dbmesh_applied` table for versions;
+- reapplication does not duplicate.
 
 ### 12.4 Sink adapter
 
-Contrato lógico:
+Logical contract:
 
 ```text
 sink_open(config)
@@ -808,15 +808,15 @@ sink_set_cursor(dataset, cursor)
 sink_status(dataset)
 ```
 
-Cada sink é um binário/módulo separado no MVP.
+Each sink is a separate binary/module in the MVP.
 
-### 12.5 Outbox local
+### 12.5 Local outbox
 
-- `dbmesh_outbox` no mesmo banco local;
-- venda/registro + outbox na mesma transação;
-- worker de envio;
-- lease e retry;
-- status por evento;
+- `dbmesh_outbox` in the same local database;
+- sale/record + outbox in the same transaction;
+- send worker;
+- lease and retry;
+- status per event;
 - dead-letter.
 
 ### 12.6 Follow
@@ -824,74 +824,74 @@ Cada sink é um binário/módulo separado no MVP.
 MVP:
 
 - `dbmesh sync` one-shot;
-- agendamento por cron/systemd/Task Scheduler;
-- `follow` pode ser um wrapper de repetição no host.
+- scheduling via cron/systemd/Task Scheduler;
+- `follow` can be a repetition wrapper on the host.
 
-Fase 2:
+Phase 2:
 
-- daemon contínuo com timer portátil.
+- continuous daemon with a portable timer.
 
 ---
 
-## 13. Sincronização
+## 13. Synchronization
 
 ### 13.1 Snapshot
 
-- watermark `W` é capturado no início;
-- páginas são consistentes com `W`;
-- o consumer só inicia o feed depois de aplicar o snapshot completo;
-- se falhar no meio, reinicia ou retoma por página (se checkpoint de página for
-  implementado).
+- watermark `W` is captured at the start;
+- pages are consistent with `W`;
+- the consumer only starts the feed after applying the complete snapshot;
+- on mid-way failure, it restarts or resumes per page (if page checkpointing is
+  implemented).
 
 ### 13.2 Feed
 
-- começa em `W`;
-- avança por `next_cursor`;
-- `has_more` controla paginação;
-- cursor é persistido após commit local;
-- feed expirado → snapshot.
+- starts at `W`;
+- advances via `next_cursor`;
+- `has_more` controls pagination;
+- cursor is persisted after local commit;
+- expired feed → snapshot.
 
-### 13.3 Watermark e cursor
+### 13.3 Watermark and cursor
 
-- `watermark`: posição de consistência do dataset;
-- `cursor`: posição opaca do consumidor;
-- ambos são strings; o formato é do adapter/provider;
-- o cliente não interpreta, apenas persiste e envia.
+- `watermark`: consistency position of the dataset;
+- `cursor`: opaque consumer position;
+- both are strings; the format belongs to the adapter/provider;
+- the client does not interpret them, only persists and sends them.
 
 ### 13.4 Deletes
 
-- preferir tombstone explícito;
-- `op=delete` com PK;
-- se o dataset não tiver tombstones, documentar que deletes não são propagados
-  ou exigir soft delete.
+- prefer an explicit tombstone;
+- `op=delete` with PK;
+- if the dataset has no tombstones, document that deletes are not propagated
+  or require soft delete.
 
-### 13.5 Retenção
+### 13.5 Retention
 
-- provider declara `retention_seconds`;
+- provider declares `retention_seconds`;
 - `retention_floor`;
-- se cursor < floor → `SYNC_TOO_FAR_BEHIND` (HTTP 410);
-- consumer apaga cursor e refaz snapshot.
+- if cursor < floor → `SYNC_TOO_FAR_BEHIND` (HTTP 410);
+- consumer deletes the cursor and redoes the snapshot.
 
 ### 13.6 Checksums
 
-- página e/ou lote com SHA-256;
-- verificação antes de aplicar;
-- falha de checksum → retry; persistindo, alerta.
+- page and/or batch with SHA-256;
+- verification before applying;
+- checksum failure → retry; if persistent, alert.
 
 ---
 
-## 14. Captura de mudanças
+## 14. Change capture
 
 ### 14.1 MVP: poll
 
-Contrato do dataset:
+Dataset contract:
 
-- coluna monotônica (`version`, `updated_at`, `commit_id`);
-- PK estável;
-- tombstones para delete;
-- índice na coluna de versão.
+- monotonic column (`version`, `updated_at`, `commit_id`);
+- stable PK;
+- tombstones for delete;
+- index on the version column.
 
-Query típica:
+Typical query:
 
 ```sql
 SELECT ... FROM view
@@ -900,51 +900,51 @@ ORDER BY version
 LIMIT ?
 ```
 
-Vantagens: portátil, read-only, simples.
-Limitações: latência, carga de scan, deletes exigem tombstone.
+Advantages: portable, read-only, simple.
+Limitations: latency, scan load, deletes require a tombstone.
 
-### 14.2 Fase 2: log/CDC
+### 14.2 Phase 2: log/CDC
 
 - PostgreSQL: logical replication/`pgoutput`;
 - MySQL: binlog/CDC;
-- SQLite: triggers/outbox ou WAL tooling específico.
+- SQLite: triggers/outbox or specific WAL tooling.
 
-A interface `dbfeed` isola o adapter; o consumidor não muda.
+The `dbfeed` interface isolates the adapter; the consumer does not change.
 
-### 14.3 Outbox como fonte de feed
+### 14.3 Outbox as a feed source
 
-Para datasets centrais onde o produtor controla a escrita, um outbox
-transacional é a forma mais precisa de gerar o feed.
+For central datasets where the producer controls writes, a transactional outbox
+is the most precise way to generate the feed.
 
 ---
 
-## 15. Escrita central-first
+## 15. Central-first writes
 
-### 15.1 Fluxo
+### 15.1 Flow
 
 ```text
 client → POST /v1/operations
-provider → valida auth/negócio
-provider → BEGIN no banco central
-provider → aplica operação
-provider → registra idempotência
+provider → validates auth/business
+provider → BEGIN on the central database
+provider → applies the operation
+provider → records idempotency
 provider → COMMIT
-provider → resposta confirmed
+provider → confirmed response
 ```
 
-### 15.2 Regras
+### 15.2 Rules
 
-- `operation_id` obrigatório e idempotente;
-- resposta só após commit durável;
-- operações `online-only` nunca são aceitas offline;
-- operações de negócio são implementadas por handlers por dataset/type;
-- sem SQL arbitrário de escrita;
-- conflito de versão retorna `CONFLICT` com estado atual;
-- falha central retorna `pending` ou erro, nunca sucesso local.
+- `operation_id` required and idempotent;
+- response only after a durable commit;
+- `online-only` operations are never accepted offline;
+- business operations are implemented by handlers per dataset/type;
+- no arbitrary write SQL;
+- version conflict returns `CONFLICT` with the current state;
+- central failure returns `pending` or an error, never local success.
 
-### 15.3 Idempotência central
+### 15.3 Central idempotency
 
-Tabela/conceito:
+Table/concept:
 
 ```text
 operation_id (PK)
@@ -956,12 +956,12 @@ result
 created_at
 ```
 
-Reenvio com mesmo `operation_id` e mesmo payload → retorna resultado anterior.
-Payload diferente → conflito.
+Resending with the same `operation_id` and the same payload → returns the previous result.
+Different payload → conflict.
 
 ---
 
-## 16. Contingência offline autorizada
+## 16. Authorized offline contingency
 
 ### 16.1 Grant
 
@@ -980,16 +980,16 @@ Payload diferente → conflito.
 }
 ```
 
-### 16.2 Ativação
+### 16.2 Activation
 
-- falha de rede/central;
-- grant válido;
-- operação na allowlist;
-- limites disponíveis;
-- autorização de operador/gerente quando exigido;
-- registrar `contingency.started`.
+- network/central failure;
+- valid grant;
+- operation in the allowlist;
+- available limits;
+- operator/manager authorization when required;
+- record `contingency.started`.
 
-### 16.3 Transação local
+### 16.3 Local transaction
 
 ```sql
 BEGIN;
@@ -999,29 +999,29 @@ INSERT INTO dbmesh_outbox (...);
 COMMIT;
 ```
 
-### 16.4 Envio
+### 16.4 Sending
 
-- worker pega lote `pending`;
+- worker picks a `pending` batch;
 - lease;
-- assina;
+- signs;
 - `POST /v1/outbox`;
-- status por item;
+- status per item;
 - `acked`/retry/dead-letter;
-- `contingency.ended` ao drenar.
+- `contingency.ended` when drained.
 
-### 16.5 Limites
+### 16.5 Limits
 
 - `max_events`;
 - `max_amount`;
 - `max_offline_seconds`;
-- tamanho do outbox;
-- ao esgotar: bloquear ou exigir reconexão.
+- outbox size;
+- when exhausted: block or require reconnection.
 
 ---
 
-## 17. Metadados locais do consumer
+## 17. Local consumer metadata
 
-Tabelas/conceitos mínimos:
+Minimum tables/concepts:
 
 ```sql
 _dbmesh_datasets(
@@ -1076,39 +1076,39 @@ _dbmesh_grants(
 )
 ```
 
-DDL concreta é do adapter (SQLite/MySQL/PG), mas o modelo lógico é comum.
+Concrete DDL belongs to the adapter (SQLite/MySQL/PG), but the logical model is common.
 
 ---
 
-## 18. Idempotência, ordem e retry
+## 18. Idempotency, ordering and retry
 
-- `idempotency_key` único por operação/evento;
-- `sequence` monotônica por dispositivo;
-- servidor detecta duplicata e gap;
-- retry com backoff exponencial + jitter;
-- limite de tentativas;
-- dead-letter para erros não recuperáveis;
-- lease com expiração para recuperar worker morto;
-- ordem por dispositivo; paralelismo entre dispositivos;
-- timestamps de negócio não definem ordem; sequência define.
-
----
-
-## 19. Evolução de schema
-
-- manifesto tem versão;
-- mudanças aditivas (nova coluna nullable/default) são compatíveis;
-- remoção/renomeação/troca de tipo exige nova versão de dataset;
-- consumer valida schema antes de aplicar;
-- se incompatível: `SCHEMA_INCOMPATIBLE`, não corrompe dados;
-- migração local explícita e registrada;
-- provider pode manter versões antigas durante transição.
+- `idempotency_key` unique per operation/event;
+- `sequence` monotonic per device;
+- server detects duplicates and gaps;
+- retry with exponential backoff + jitter;
+- attempt limit;
+- dead-letter for unrecoverable errors;
+- lease with expiry to recover a dead worker;
+- ordering per device; parallelism between devices;
+- business timestamps do not define order; the sequence does.
 
 ---
 
-## 20. Erros
+## 19. Schema evolution
 
-Códigos estáveis:
+- the manifest has a version;
+- additive changes (new nullable/default column) are compatible;
+- removal/renaming/type change requires a new dataset version;
+- the consumer validates the schema before applying;
+- if incompatible: `SCHEMA_INCOMPATIBLE`, does not corrupt data;
+- explicit and recorded local migration;
+- the provider may keep old versions during the transition.
+
+---
+
+## 20. Errors
+
+Stable codes:
 
 ```text
 UNAUTHORIZED
@@ -1133,15 +1133,15 @@ HTTP:
 
 - 400 query/schema;
 - 401 auth;
-- 403 permissão;
+- 403 permission;
 - 404 dataset;
 - 408 timeout;
-- 409 conflito;
-- 410 feed expirado;
+- 409 conflict;
+- 410 expired feed;
 - 429 rate limit;
-- 500 interno.
+- 500 internal.
 
-Resposta padrão:
+Standard response:
 
 ```json
 {
@@ -1158,7 +1158,7 @@ Resposta padrão:
 
 ---
 
-## 21. Configuração
+## 21. Configuration
 
 ### 21.1 Provider
 
@@ -1204,7 +1204,7 @@ Resposta padrão:
 }
 ```
 
-Segredos em arquivos `0600` no MVP; keychain/env/HSM depois.
+Secrets in `0600` files in the MVP; keychain/env/HSM later.
 
 ---
 
@@ -1223,97 +1223,97 @@ dbmesh outbox flush
 dbmesh grant show
 ```
 
-`follow` no MVP é agendamento externo; um daemon contínuo entra depois de timer
-portátil.
+`follow` in the MVP is external scheduling; a continuous daemon comes after a portable
+timer.
 
 ---
 
-## 23. Observabilidade
+## 23. Observability
 
 Provider:
 
-- `GET /v1/status`: uptime, datasets, requisições, erros, rate limits;
-- logs JSON com `request_id`, dataset, conta, status, duração;
-- métricas de snapshot/feed/outbox.
+- `GET /v1/status`: uptime, datasets, requests, errors, rate limits;
+- JSON logs with `request_id`, dataset, account, status, duration;
+- snapshot/feed/outbox metrics.
 
 Consumer:
 
-- `dbmesh status`: cursor, watermark, lag, última sync, erros;
-- outbox pendente/retry/dead-letter;
-- checksum/última verificação;
-- logs JSON.
+- `dbmesh status`: cursor, watermark, lag, last sync, errors;
+- pending/retry/dead-letter outbox;
+- checksum/last verification;
+- JSON logs.
 
-Métricas mínimas:
+Minimum metrics:
 
-- lag por dataset;
-- linhas/bytes aplicados;
-- falhas por código;
+- lag per dataset;
+- rows/bytes applied;
+- failures by code;
 - retries;
-- duplicatas deduplicadas;
-- tempo de snapshot;
-- tamanho do outbox.
+- deduplicated duplicates;
+- snapshot time;
+- outbox size.
 
 ---
 
-## 24. Limites e desempenho
+## 24. Limits and performance
 
-Metas do MVP (não garantias):
+MVP targets (not guarantees):
 
-- manifesto: p95 < 200 ms;
-- query pequena: p95 < 2 s;
-- lag normal: < 60 s;
-- snapshot 1M linhas em janela operacional;
-- outbox ack: p95 < 2 s em rede local;
-- overhead do provider mensurável e documentado.
+- manifest: p95 < 200 ms;
+- small query: p95 < 2 s;
+- normal lag: < 60 s;
+- 1M-row snapshot within an operational window;
+- outbox ack: p95 < 2 s on a local network;
+- provider overhead measurable and documented.
 
-Limites:
+Limits:
 
 - body size;
 - rows/bytes;
 - timeout;
 - batch;
 - page size;
-- parâmetros;
-- concorrência;
-- conexões.
+- parameters;
+- concurrency;
+- connections.
 
 ---
 
-## 25. Testes
+## 25. Testing
 
-### 25.1 Unitários
+### 25.1 Unit tests
 
-- `sqlcore`: statements, comentários, aspas, `;`, `WITH`, bypass;
-- `dbschema`: tipos e mapeamentos;
+- `sqlcore`: statements, comments, quotes, `;`, `WITH`, bypass;
+- `dbschema`: types and mappings;
 - `dbfeed`: cursor/watermark/change encode/decode;
-- `dboutbox`: estados, retry, lease, idempotência;
-- `auth`: hash, comparação, escopos, assinatura;
+- `dboutbox`: states, retry, lease, idempotency;
+- `auth`: hash, comparison, scopes, signature;
 - `time`/`ids`: format/parse.
 
-### 25.2 Integração
+### 25.2 Integration
 
-Matriz source × sink:
+Source × sink matrix:
 
-- SQLite, MySQL, PostgreSQL como origem e destino;
+- SQLite, MySQL, PostgreSQL as source and destination;
 - snapshot;
 - feed;
 - deletes/tombstones;
-- feed expirado;
+- expired feed;
 - schema evolution;
-- restart no meio;
-- duplicação de entrega;
+- restart mid-way;
+- duplicate delivery;
 - rate limit/auth;
-- tentativa de vazamento de dataset privado.
+- attempt to leak a private dataset.
 
 ### 25.3 End-to-end
 
-- CNPJ/CEP público;
-- catálogo/preço no PDV;
-- venda em dinheiro offline autorizada;
-- marcação de ponto;
-- réplica de relatórios.
+- public CNPJ/CEP;
+- catalog/price at the POS;
+- authorized offline cash sale;
+- time clock punch;
+- report replication.
 
-### 25.4 Plataformas
+### 25.4 Platforms
 
 - Linux x86-64;
 - Windows x86-64;
@@ -1325,44 +1325,44 @@ Matriz source × sink:
 
 Provider:
 
-- sidecar no host do banco, ou host separado com acesso restrito;
+- sidecar on the database host, or a separate host with restricted access;
 - systemd/Windows Service/launchd;
-- TLS via reverse proxy ou `tls`;
-- usuário de banco read-only;
-- config e chaves com permissão restrita.
+- TLS via reverse proxy or `tls`;
+- read-only database user;
+- config and keys with restricted permissions.
 
 Consumer:
 
-- CLI agendada (cron/systemd timer/Task Scheduler);
-- daemon no futuro;
-- banco local com backup;
-- outbox monitorado.
+- scheduled CLI (cron/systemd timer/Task Scheduler);
+- daemon in the future;
+- local database with backup;
+- monitored outbox.
 
 ---
 
-## 27. Fases de implementação
+## 27. Implementation phases
 
-### Fase 0 — Stack HTTP(S) em `seed-libs` (parcial)
+### Phase 0 — HTTP(S) stack in `seed-libs` (partial)
 
-Concluído:
+Completed:
 
-- P0: resposta com headers e JSON;
-- P1: target/path/query/url e primitivas de conexão;
-- P2: cliente HTTP com método/headers/body;
-- P3: cliente/servidor HTTPS genéricos e primitivas de conexão TLS;
-- P4: writer chunked/streaming com limite por rota e cliente com limite de
-  resposta até 64 MiB;
-- P5: DNS portátil (hosts file do sistema e resolvedor explícito em qualquer
+- P0: response with headers and JSON;
+- P1: target/path/query/url and connection primitives;
+- P2: HTTP client with method/headers/body;
+- P3: generic HTTPS client/server and TLS connection primitives;
+- P4: chunked/streaming writer with per-route limit and client with response
+  limit up to 64 MiB;
+- P5: portable DNS (system hosts file and explicit resolver in any
   target).
 
-Pendente:
+Pending:
 
-- nenhum gate; hardening fora do MVP: rate limiting/CORS completos e mTLS.
+- no gate; hardening outside the MVP: full rate limiting/CORS and mTLS.
 
-Gates e estado detalhado em `HTTP_STACK_PREREQUISITES.md` e
+Gates and detailed state in `HTTP_STACK_PREREQUISITES.md` and
 `IMPLEMENTATION_STATUS.md`.
 
-### Fase 1 — Fundações em `seed-libs`
+### Phase 1 — Foundations in `seed-libs`
 
 - `sqlcore`;
 - `dbschema`;
@@ -1370,125 +1370,127 @@ Gates e estado detalhado em `HTTP_STACK_PREREQUISITES.md` e
 - `dboutbox`;
 - `auth`;
 - `ids`/`time`;
-- melhorias de read-only/schema nos drivers.
+- read-only/schema improvements in the drivers.
 
-### Fase 2 — Provider read-only + consumer
+### Phase 2 — Read-only provider + consumer
 
 - PostgreSQL/MySQL/SQLite;
 - manifest;
 - snapshot;
 - poll feed;
-- sink local;
+- local sink;
 - CLI sync;
-- testes crosses.
+- cross tests.
 
-### Fase 3 — Central-first writes
+### Phase 3 — Central-first writes
 
 - operations API;
-- idempotência;
+- idempotency;
 - auth/rate limit;
-- estados pendentes.
+- pending states.
 
-Status do slice: `POST /v1/operations` com `item.create/update/delete`,
-transação central, `expected_version`, idempotência por hash e `duplicate`.
-Fontes: SQLite, PostgreSQL e MySQL, com tabelas de idempotência transacionais.
-Rate limit completo ainda pendente.
+Slice status: `POST /v1/operations` with `item.create/update/delete`,
+central transaction, `expected_version`, idempotency by hash and `duplicate`.
+Sources: SQLite, PostgreSQL and MySQL, with transactional idempotency tables.
+Full rate limit still pending.
 
-### Fase 4 — Offline autorizado
+### Phase 4 — Authorized offline
 
 - grants;
-- outbox local;
+- local outbox;
 - retry/lease/dead-letter;
-- reconciliação;
-- PDV/ponto.
+- reconciliation;
+- POS/time clock.
 
-Status do slice: `POST /v1/offline-grants` com HMAC-SHA256, token assinado
-apresentado no lote, verificação de assinatura/janela/allowlist/limite e
-consumo de `max_events`; assinatura HMAC-SHA256 por evento com canonicalização
-por tamanho, verificação nos três sources e rejeição de evento adulterado ou
-sem assinatura; outbox com lease, retry exponencial, `next_attempt_ms`,
-`outbox_max_attempts` e dead-letter com `last_error`.
+Slice status: `POST /v1/offline-grants` with HMAC-SHA256, a signed token
+presented in the batch, signature/window/allowlist/limit verification and
+`max_events` consumption; per-event HMAC-SHA256 signature with canonicalization
+by size, verification in the three sources and rejection of a tampered or
+unsigned event; outbox with lease, exponential retry, `next_attempt_ms`,
+`outbox_max_attempts` and dead-letter with `last_error`.
 
-### Fase 5 — Registry/Index
+### Phase 5 — Registry/Index
 
-- crawl de manifestos;
-- busca;
+- manifest crawl;
+- search;
 - trust/ranking.
 
-Status do slice: registry metadata-only com `registry-serve`, `registry-crawl`,
-endpoints de providers/datasets e busca por nome; trust/ranking pendente.
+Slice status: metadata-only registry with `registry-serve`, `registry-crawl`,
+provider/dataset endpoints and search by name; trust/ranking pending.
 
-### Fase 6 — Expansão
+### Phase 6 — Expansion
 
-- CDC nativo;
-- mais bancos;
+- native CDC;
+- more databases;
 - query federation;
-- assinatura assimétrica;
-- daemon contínuo;
+- asymmetric signing;
+- continuous daemon;
 - edge placement.
 
-Adapter MariaDB (`kind=mariadb`) implementado sobre o protocolo MySQL, com
-provider e sink testados contra MariaDB 11. Edge placement implementado com `kind=edge`: espelho sincronizado servindo
-snapshot/query read-only, manifesto `role=edge` e escrita recusada.
-CDC nativo implementado por tabela publicada (`<tabela>_change_log` e triggers
-`<tabela>_cdc_*`) em SQLite, PostgreSQL e MySQL/MariaDB; o feed segue `seq` e o
-snapshot usa o mesmo watermark. Datasets genéricos são configurados com
-`dataset`, `table`, `role`, `access`, `write_mode`, `primary_key` e `column`;
-publicam manifesto, schema, snapshot, query, registry e federation com o mesmo
-feed CDC. Com `write_mode=central-first` aceitam operações
-`<dataset>.create/update/delete` idempotentes, `expected_version` e grants
-offline; a tabela precisa publicar `id` e `version` int64.
-Daemon contínuo implementado com `sync-daemon CONFIG`, intervalo e limite de ciclos configuráveis. Status do slice: query federation read-only implementada com `POST /v1/query`
-no provider e `POST /v1/registry/query` no registry (whitelist de
-colunas/operadores, merge e limite global). Schema evolution implementado com
-`schema_version`, `GET /v1/datasets/items/schema`, colunas configuráveis e
-propagação para consumer/registry. mTLS implementado com `dbmesh-tls-proxy`,
-`https_conn_client_mtls` e verificação de certificado de cliente. Rate limiting
-e CORS completos com 429, `Retry-After`, `X-RateLimit-*` e preflight.
-Observabilidade implementada com `/v1/ready`, `/v1/metrics`, readiness e
-métricas de requests, watermark, queries, providers/lag, datasets e outbox.
-Assinaturas assimétricas Ed25519 (RFC 8032) implementadas em
-`seed-libs/ed25519`, usadas em grants, eventos de outbox e no manifesto.
-O manifesto é assinado com HMAC-SHA256 ou Ed25519 quando o provider tem chave;
-o consumer verifica a assinatura no `sync-config` e pode exigir assinatura com
-`require_manifest_signature`. Discovery público em
-`/.well-known/dbmesh.json`. `access=public` libera leitura anônima de
-manifesto/schema/snapshot/changes/query sob rate limit; escrita, grants e
-métricas continuam autenticados. Registry trust/ranking implementado (`trust`, `rank`, `min_trust`). Federation
-com pushdown, inner/left join, count/sum e group_by implementada. Relógio de
-parede portátil (`clock_epoch_ms`/`time_now_ms`) usado para grants e
-timestamps; `clock_monotonic_ms` permanece para deadlines/backoff.
+MariaDB adapter (`kind=mariadb`) implemented on top of the MySQL protocol, with
+provider and sink tested against MariaDB 11. Edge placement implemented with `kind=edge`: synchronized mirror serving
+read-only snapshot/query, `role=edge` manifest and writes refused.
+Native CDC implemented per published table (`<table>_change_log` and triggers
+`<table>_cdc_*`) in SQLite, PostgreSQL and MySQL/MariaDB; the feed follows `seq` and the
+snapshot uses the same watermark. Generic datasets are configured with
+`dataset`, `table`, `role`, `access`, `write_mode`, `primary_key` and `column`;
+they publish manifest, schema, snapshot, query, registry and federation with the same
+CDC feed. With `write_mode=central-first` they accept idempotent
+`<dataset>.create/update/delete` operations, `expected_version` and offline grants;
+the table must publish `id` and `version` int64.
+Continuous daemon implemented with `sync-daemon CONFIG`, configurable interval and cycle limit. Slice status: read-only query federation implemented with `POST /v1/query`
+in the provider and `POST /v1/registry/query` in the registry (column/operator
+whitelist, merge and global limit). Schema evolution implemented with
+`schema_version`, `GET /v1/datasets/items/schema`, configurable columns and
+propagation to consumer/registry. mTLS implemented with `dbmesh-tls-proxy`,
+`https_conn_client_mtls` and client certificate verification. Full rate limiting
+and CORS with 429, `Retry-After`, `X-RateLimit-*` and preflight.
+Observability implemented with `/v1/ready`, `/v1/metrics`, readiness and
+metrics for requests, watermark, queries, providers/lag, datasets and outbox.
+Asymmetric Ed25519 signatures (RFC 8032) implemented in
+`seed-libs/ed25519`, used in grants, outbox events and the manifest.
+The manifest is signed with HMAC-SHA256 or Ed25519 when the provider has a key;
+the consumer verifies the signature in `sync-config` and can require a signature with
+`require_manifest_signature`. Public discovery at
+`/.well-known/dbmesh.json`. `access=public` allows anonymous read of
+manifest/schema/snapshot/changes/query under rate limit; writes, grants and
+metrics remain authenticated. Snapshot and change batches carry a SHA-256
+checksum covering the body; the consumer verifies it and can require it with
+`require_batch_checksum`. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
+clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
+timestamps; `clock_monotonic_ms` remains for deadlines/backoff.
 
 ---
 
-## 28. Decisões abertas
+## 28. Open decisions
 
-1. HMAC vs ECDSA/Ed25519 para manifesto no MVP.
-2. Polling vs CDC nativo no primeiro piloto.
-3. Formato do cursor/watermark.
-4. Snapshot em JSON puro vs formato columnar.
-5. Estratégia de deletes (tombstone/soft delete).
-6. Limite de retenção do feed.
-7. Auth MVP: API key apenas ou OIDC também.
-8. Estrutura exata dos grants offline.
-9. Como validar relógio de dispositivo.
-10. Um binário por adapter ou um binário com múltiplas entradas.
-11. Registry centralizado vs descoberta via DNS/manifestos.
-12. Política de licença dos datasets públicos.
+1. HMAC vs ECDSA/Ed25519 for the manifest in the MVP.
+2. Polling vs native CDC in the first pilot.
+3. Cursor/watermark format.
+4. Snapshot in pure JSON vs columnar format.
+5. Delete strategy (tombstone/soft delete).
+6. Feed retention limit.
+7. MVP auth: API key only or OIDC as well.
+8. Exact structure of offline grants.
+9. How to validate the device clock.
+10. One binary per adapter or one binary with multiple entry points.
+11. Centralized registry vs discovery via DNS/manifests.
+12. License policy for public datasets.
 
 ---
 
-## 29. Critérios de aceitação técnica
+## 29. Technical acceptance criteria
 
-1. Provider publica manifesto assinado e datasets públicos/autenticados.
-2. Consumer resolve, verifica e faz snapshot + feed em SQLite/MySQL/PG.
-3. Reaplicação de feed é idempotente.
-4. Feed expirado força novo snapshot.
-5. Dataset privado não aparece nem responde.
-6. Central-first só confirma após commit central.
-7. Outbox offline sobrevive a crash e reenvia sem duplicar.
-8. Grant expirado/esgotado bloqueia contingência.
-9. Provider e consumer sobrevivem a restart.
-10. Schema evolution aditivo não quebra consumidor.
-11. Logs/status mostram lag, cursor, erros e outbox.
-12. Testes passam em Linux, Windows e macOS arm64.
+1. Provider publishes a signed manifest and public/authenticated datasets.
+2. Consumer resolves, verifies and performs snapshot + feed in SQLite/MySQL/PG.
+3. Feed reapplication is idempotent.
+4. Expired feed forces a new snapshot.
+5. Private dataset neither appears nor responds.
+6. Central-first only confirms after a central commit.
+7. Offline outbox survives a crash and resends without duplicating.
+8. Expired/exhausted grant blocks contingency.
+9. Provider and consumer survive a restart.
+10. Additive schema evolution does not break the consumer.
+11. Logs/status show lag, cursor, errors and outbox.
+12. Tests pass on Linux, Windows and macOS arm64.

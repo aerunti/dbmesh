@@ -1,90 +1,90 @@
 # DBMesh — HTTP(S) Stack Prerequisites
 
-- **Status:** concluído — P0/P1/P2/P3/P4/P5 implementados e testados
-- **Versão:** 0.1
-- **Data:** 2026-12-02
-- **Relacionado:** `TECHNICAL_SPEC.md`, `PRD.md`, `IMPLEMENTATION_STATUS.md`
-- **Pacotes afetados:** `seed-libs/http`, `seed-libs/http_tls`, `seed-libs/net`, `seed-libs/tls`
+- **Status:** done — P0/P1/P2/P3/P4/P5 implemented and tested
+- **Version:** 0.1
+- **Date:** 2026-12-02
+- **Related:** `TECHNICAL_SPEC.md`, `PRD.md`, `IMPLEMENTATION_STATUS.md`
+- **Affected packages:** `seed-libs/http`, `seed-libs/http_tls`, `seed-libs/net`, `seed-libs/tls`
 
-## Estado de implementação (2026-12-02)
+## Implementation status (2026-12-02)
 
-Concluído em `seed-libs/http`:
+Completed in `seed-libs/http`:
 
-- P0: `http_response_headers`, `http_response_json`, validação de headers;
+- P0: `http_response_headers`, `http_response_json`, header validation;
 - P1: `http_target_path`, `http_target_query`, `http_query_value`,
-  `http_url_decode`, loop de conexão implementado no DBMesh;
-- P2: `http_request_ipv4`/`http_request_ipv6` com método, headers, body,
-  Content-Length e timeout.
-- P3: `http_tls_request_ipv4/ipv6[_with_ca]` com método, headers, body e
+  `http_url_decode`, connection loop implemented in DBMesh;
+- P2: `http_request_ipv4`/`http_request_ipv6` with method, headers, body,
+  Content-Length and timeout.
+- P3: `http_tls_request_ipv4/ipv6[_with_ca]` with method, headers, body and
   Content-Length; `https_conn_client`, `https_conn_server`, `https_conn_write`,
-  `https_conn_close`, `https_read_request_with_limits` e
-  `https_read_response_limits`; verificação de CA, hostname e SNI mantidas.
+  `https_conn_close`, `https_read_request_with_limits` and
+  `https_read_response_limits`; CA, hostname and SNI verification preserved.
 - P4: `http_stream_response_headers`, `http_stream_write`,
-  `http_stream_write_limited` e `http_stream_end`; cliente com
-  `http_request_ipv4/ipv6_response_limits` e parser de resposta com limites
-  configuráveis até 64 MiB.
-- P5: resolução portátil em `seed-libs/net`:
-  - hosts file em `/etc/hosts` e
+  `http_stream_write_limited` and `http_stream_end`; client with
+  `http_request_ipv4/ipv6_response_limits` and response parser with
+  configurable limits up to 64 MiB.
+- P5: portable resolution in `seed-libs/net`:
+  - hosts file at `/etc/hosts` and
     `C:\Windows\System32\drivers\etc\hosts`;
-  - `net_dns_ipv4_system`/`net_dns_ipv6_system` com fallback portátil;
-  - `net_dns_ipv4_servers`/`net_dns_ipv6_servers` e variantes com porta para
-    resolvedor explícito em qualquer target;
+  - `net_dns_ipv4_system`/`net_dns_ipv6_system` with portable fallback;
+  - `net_dns_ipv4_servers`/`net_dns_ipv6_servers` and port variants for an
+    explicit resolver on any target;
   - `net_resolve`/`net_resolve6`.
 
-Gates P0-P5 cobertos por `dbmesh/tests/e2e.ps1` (Windows) e `e2e.sh`
+P0-P5 gates covered by `dbmesh/tests/e2e.ps1` (Windows) and `e2e.sh`
 (Linux/macOS), `dbmesh/tests/stream-e2e.ps1|sh`,
 `libs/http/tests/http_tls.sh`, `http_stream.sh`, `net/tests/net_hostname.sh|ps1`
-e `net/tests/net_dns_wire.sh`:
+and `net/tests/net_dns_wire.sh`:
 
-- POST autenticado com `Authorization`, `Content-Type` e
-  `Idempotency-Key` sobre TLS;
-- CA inválida rejeitada;
-- servidor HTTPS construído com as primitivas aceita POST e valida headers;
-- cliente e servidor preservam verificação de certificado e hostname;
-- snapshot autenticado acima de 10 MiB em HTTP/1.1 chunked;
-- limite de corpo por rota aplicado no writer (`page_max_bytes`);
-- cliente rejeita resposta acima do limite configurado;
-- hostname local resolvido pelo hosts file do sistema e usado em
-  listen/connect, equivalente aos caminhos IP/loopback do DBMesh;
-- resolvedor explícito testado contra um servidor DNS local.
+- authenticated POST with `Authorization`, `Content-Type` and
+  `Idempotency-Key` over TLS;
+- invalid CA rejected;
+- HTTPS server built with the primitives accepts POST and validates headers;
+- client and server preserve certificate and hostname verification;
+- authenticated snapshot above 10 MiB over HTTP/1.1 chunked;
+- per-route body limit enforced in the writer (`page_max_bytes`);
+- client rejects a response above the configured limit;
+- local hostname resolved by the system hosts file and used in
+  listen/connect, equivalent to the DBMesh IP/loopback paths;
+- explicit resolver tested against a local DNS server.
 
-Correção de runtime encontrada no gate macOS arm64:
+Runtime fix found in the macOS arm64 gate:
 
-- o runtime Darwin arm64 não mapeava `sendto`; `net_try_write` retornava
-  `io error` e o provider respondia vazio;
-- corrigido em `seed-lang/compiler/macos_arm64.sd` (syscall 44 → Darwin 133,
-  com `MSG_NOSIGNAL` 0x80000);
-- E2E macOS validado com compilador construído a partir da fonte corrigida.
+- the Darwin arm64 runtime did not map `sendto`; `net_try_write` returned
+  `io error` and the provider responded empty;
+- fixed in `seed-lang/compiler/macos_arm64.sd` (syscall 44 → Darwin 133,
+  with `MSG_NOSIGNAL` 0x80000);
+- macOS E2E validated with a compiler built from the fixed source.
 
-Pendente:
+Pending:
 
-- nenhum gate da Fase 0; itens de hardening fora do MVP: rate limiting/CORS
-  completos e mTLS.
+- no Phase 0 gate; hardening items outside the MVP: full rate limiting/CORS
+  and mTLS.
 
-O DBMesh usa os contratos P0-P5; o hardening pendente está documentado em
+The DBMesh uses the P0-P5 contracts; pending hardening is documented in
 `IMPLEMENTATION_STATUS.md`.
 
 ---
 
-## 1. Decisão
+## 1. Decision
 
-O stack HTTP(S) atual do `seed-libs` é suficiente para páginas estáticas e
-clientes GET simples, mas **não** é suficiente para a API do DBMesh.
+The current HTTP(S) stack in `seed-libs` is sufficient for static pages and
+simple GET clients, but **not** sufficient for the DBMesh API.
 
-A API do DBMesh exige:
+The DBMesh API requires:
 
-- rotas dinâmicas;
+- dynamic routes;
 - POST/PUT/DELETE;
 - JSON;
-- headers de autenticação, idempotência, rate limit e versão;
-- respostas com status/content-type/headers;
-- snapshots potencialmente grandes;
-- cliente HTTP com body e headers;
-- servidor e cliente HTTPS;
-- limites e timeouts configuráveis;
-- comportamento equivalente em Linux, Windows e macOS.
+- authentication, idempotency, rate limit and version headers;
+- responses with status/content-type/headers;
+- potentially large snapshots;
+- HTTP client with body and headers;
+- HTTPS server and client;
+- configurable limits and timeouts;
+- equivalent behavior on Linux, Windows and macOS.
 
-Portanto, a ordem de implementação passa a ser:
+Therefore, the implementation order becomes:
 
 ```text
 Fase 0: melhorar http/http_tls em seed-libs
@@ -92,109 +92,110 @@ Fase 0: melhorar http/http_tls em seed-libs
 Fase 1: provider/consumer DBMesh
 ```
 
-Nenhuma rota de API do DBMesh deve ser implementada antes dos gates da Fase 0.
+No DBMesh API route should be implemented before the Phase 0 gates.
 
 ---
 
-## 2. Estado atual
+## 2. Current state
 
-### 2.1 `http` — servidor
+### 2.1 `http` — server
 
-Pontos fortes:
+Strengths:
 
-- parser HTTP/1.0/1.1 com limites de header/body;
+- HTTP/1.0/1.1 parser with header/body limits;
 - `http_read_request_with_limits`;
 - `http_write_all_with_timeout`;
 - keep-alive;
-- pools/workers e shutdown;
-- `http_response` e helpers.
+- pools/workers and shutdown;
+- `http_response` and helpers.
 
-Limitações para o DBMesh:
+Limitations for DBMesh:
 
-| Limitação | Impacto |
+| Limitation | Impact |
 |---|---|
-| `HttpRoutes` é uma tabela estática `path -> body` | não serve para `/v1/datasets/{name}/changes` |
-| rotas estáticas só aceitam GET | não serve para `POST /v1/query` |
-| `http_response` é `text/plain` | não serve para JSON |
-| resposta não aceita headers extras | falta `Authorization`, `ETag`, `X-RateLimit-*`, `Idempotency-Key` |
-| `HTTP_MAX_BODY` fixo em 1 MiB | snapshots grandes exigem paginação forçada |
-| não há writer chunked/streaming | bulk sync exige páginas pequenas |
-| não há dispatcher de método/path params | cada produto reimplementa parsing de target |
+| `HttpRoutes` is a static `path -> body` table | does not work for `/v1/datasets/{name}/changes` |
+| static routes only accept GET | does not work for `POST /v1/query` |
+| `http_response` is `text/plain` | does not work for JSON |
+| response does not accept extra headers | missing `Authorization`, `ETag`, `X-RateLimit-*`, `Idempotency-Key` |
+| `HTTP_MAX_BODY` fixed at 1 MiB | large snapshots require forced pagination |
+| no chunked/streaming writer | bulk sync requires small pages |
+| no method/path params dispatcher | each product reimplements target parsing |
 
-O parser e o reader de request são reutilizáveis. O que falta é uma camada de
-**conexão HTTP genérica** e de **resposta com headers**, sem callbacks (a
-linguagem não tem function values).
+The request parser and reader are reusable. What is missing is a **generic
+HTTP connection** layer and a **response with headers** layer, without
+callbacks (the language has no function values).
 
-### 2.2 `http` — cliente
+### 2.2 `http` — client
 
-Limitações:
+Limitations:
 
-| Limitação | Impacto |
+| Limitation | Impact |
 |---|---|
-| clientes públicos são `http_get*` | consumer não consegue fazer POST de operations/outbox |
-| não aceita headers arbitrários | falta `Authorization`, `Content-Type`, assinatura |
-| não aceita body | falta JSON de operação |
-| resposta já vem parseada, mas sem helper de headers? | precisa `http_header_value`, que existe, mas falta request builder |
-| DNS system é Linux `/etc/resolv.conf` | hostnames não são portáveis para Windows/macOS |
-| redirects são GET-only | operations não devem seguir redirect |
+| public clients are `http_get*` | consumer cannot POST operations/outbox |
+| does not accept arbitrary headers | missing `Authorization`, `Content-Type`, signature |
+| does not accept body | missing operation JSON |
+| response is already parsed, but without a headers helper? | needs `http_header_value`, which exists, but the request builder is missing |
+| system DNS is Linux `/etc/resolv.conf` | hostnames are not portable to Windows/macOS |
+| redirects are GET-only | operations must not follow redirects |
 
 ### 2.3 `http_tls`
 
-Pontos fortes:
+Strengths:
 
-- cliente HTTPS GET com CA;
-- servidor HTTPS com certificado/chave;
-- handshake, timeouts e limites;
+- HTTPS GET client with CA;
+- HTTPS server with certificate/key;
+- handshake, timeouts and limits;
 - pools/workers.
 
-Limitações:
+Limitations:
 
-- servidor HTTPS também usa rotas estáticas GET;
-- cliente HTTPS é GET-only;
-- não há POST/headers/body;
-- não há primitives de conexão TLS para o dispatcher do DBMesh;
-- mTLS/client cert não é uma opção de primeira classe;
-- validação de CA é por arquivo, sem política explícita de revogação/rotação.
+- HTTPS server also uses static GET routes;
+- HTTPS client is GET-only;
+- no POST/headers/body;
+- no TLS connection primitives for the DBMesh dispatcher;
+- mTLS/client cert is not a first-class option;
+- CA validation is per file, without an explicit revocation/rotation policy.
 
 ### 2.4 `tls`
 
-O pacote `tls` puro em Seed cobre TLS 1.3 no modelo de sessão owner do
-transporte. Ele é útil como alternativa/fallback, mas o caminho atual de HTTP(S)
-usa OpenSSL via `http_tls`. A Fase 0 deve padronizar o caminho usado pelo
-DBMesh e documentar a diferença.
+The pure Seed `tls` package covers TLS 1.3 in the transport owner session
+model. It is useful as an alternative/fallback, but the current HTTP(S) path
+uses OpenSSL via `http_tls`. Phase 0 must standardize the path used by
+DBMesh and document the difference.
 
 ---
 
-## 3. Requisitos da Fase 0
+## 3. Phase 0 requirements
 
-### 3.1 Servidor HTTP genérico
+### 3.1 Generic HTTP server
 
-O `seed-libs/http` deve expor primitivas de conexão, não um framework com
+`seed-libs/http` should expose connection primitives, not a framework with
 callbacks:
 
-- `http_read_request_with_limits(ref socket, ...)` — já existe;
-- `http_write_all_with_timeout(ref socket, ...)` — já existe;
-- `http_response_headers(...)` — novo;
-- `http_response_json(...)` — novo;
-- `http_response_stream/chunked` — novo;
-- `http_target_path(target)` — novo;
-- `http_target_query(target)` — novo;
-- `http_query_value(query, name)` — novo;
-- `http_url_decode(text)` / `http_url_encode(text)` — novo;
-- `http_method_is(request, method)` — novo;
-- header lookup já existe via `http_header_value`.
+- `http_read_request_with_limits(ref socket, ...)` — already exists;
+- `http_write_all_with_timeout(ref socket, ...)` — already exists;
+- `http_response_headers(...)` — new;
+- `http_response_json(...)` — new;
+- `http_response_stream/chunked` — new;
+- `http_target_path(target)` — new;
+- `http_target_query(target)` — new;
+- `http_query_value(query, name)` — new;
+- `http_url_decode(text)` / `http_url_encode(text)` — new;
+- `http_method_is(request, method)` — new;
+- header lookup already exists via `http_header_value`.
 
-O dispatcher do DBMesh fica no DBMesh, não no `http`:
+The DBMesh dispatcher stays in DBMesh, not in `http`:
 
 ```text
 accept → read request → auth → route match → handler → response → write
 ```
 
-Isso preserva a regra de não adicionar function values/callbacks à linguagem.
+This preserves the rule of not adding function values/callbacks to the
+language.
 
-### 3.2 Resposta JSON e headers
+### 3.2 JSON response and headers
 
-Novo contrato mínimo:
+New minimal contract:
 
 ```text
 http_response_headers(status, reason, content_type,
@@ -202,14 +203,14 @@ http_response_headers(status, reason, content_type,
 http_response_json(status, reason, json, headers, keep_alive) -> string
 ```
 
-`headers` usa linhas já validadas (`Name: value`), sem CRLF injection.
+`headers` uses already validated lines (`Name: value`), without CRLF injection.
 Helpers:
 
 - `http_header_add(ref headers, name, value)`;
 - `http_response_no_content(status, headers)`;
 - `http_response_error_json(status, code, message, headers)`.
 
-Requisitos:
+Requirements:
 
 - `Content-Type: application/json; charset=utf-8`;
 - `Content-Length`;
@@ -221,60 +222,60 @@ Requisitos:
 - `Retry-After`;
 - `WWW-Authenticate`;
 - `Idempotency-Key` (request);
-- CORS opcional.
+- optional CORS.
 
-Limites:
+Limits:
 
-- header name/value validados;
-- sem CR/LF;
-- tamanho total de headers limitado;
+- header name/value validated;
+- no CR/LF;
+- total header size limited;
 - status 100..599.
 
-### 3.3 Corpo e streaming
+### 3.3 Body and streaming
 
-Para snapshots e feeds:
+For snapshots and feeds:
 
-- manter paginação por `limit`/`page`;
-- adicionar resposta chunked/streaming para páginas grandes;
-- permitir body de resposta acima de 1 MiB de forma controlada;
-- impor backpressure e timeout total;
-- permitir `Content-Encoding` futuro (gzip), mas não obrigatório no MVP.
+- keep pagination by `limit`/`page`;
+- add chunked/streaming response for large pages;
+- allow a response body above 1 MiB in a controlled way;
+- enforce backpressure and a total timeout;
+- allow future `Content-Encoding` (gzip), but not mandatory in the MVP.
 
-MVP aceitável:
+Acceptable MVP:
 
-- páginas de snapshot < 1 MiB, com `next_page`;
-- sem chunked obrigatório.
+- snapshot pages < 1 MiB, with `next_page`;
+- no mandatory chunked.
 
-Fase 0 recomendada:
+Recommended Phase 0:
 
-- writer chunked + testes com 10 MiB;
-- limite configurável por rota.
+- chunked writer + tests with 10 MiB;
+- configurable limit per route.
 
-### 3.4 Cliente HTTP genérico
+### 3.4 Generic HTTP client
 
-Novo contrato:
+New contract:
 
 ```text
 http_request(method, host, port, path, headers, body, options)
   -> HttpResponse
 ```
 
-Opções:
+Options:
 
 - `timeout_ms`;
 - `max_body_bytes`;
 - `follow_redirects`;
-- `read_only`/no redirect para operações;
+- `read_only`/no redirect for operations;
 - `host_header`;
 - IPv4/IPv6.
 
-Resposta:
+Response:
 
 - status, reason, headers, body;
-- corpo bruto e parseado quando aplicável;
-- headers acessíveis por `http_header_value`.
+- raw and parsed body when applicable;
+- headers accessible via `http_header_value`.
 
-O cliente deve permitir:
+The client must allow:
 
 ```http
 POST /v1/outbox HTTP/1.1
@@ -284,9 +285,9 @@ Content-Type: application/json
 Idempotency-Key: ...
 ```
 
-### 3.5 Cliente e servidor HTTPS genéricos
+### 3.5 Generic HTTPS client and server
 
-`http_tls` deve expor primitivas de conexão:
+`http_tls` should expose connection primitives:
 
 ```text
 https_conn_open(socket, server_name, ca_file) -> Result[bytes, string]
@@ -296,172 +297,172 @@ https_conn_write_all_with_timeout(ref tls, data, timeout_ms) -> Result[int,strin
 https_conn_close(ref tls)
 ```
 
-E um cliente:
+And a client:
 
 ```text
 https_request(method, host, port, path, headers, body, ca_file, options)
   -> HttpResponse
 ```
 
-Requisitos:
+Requirements:
 
-- TLS 1.2+ (preferir 1.3);
-- verificação de CA;
+- TLS 1.2+ (prefer 1.3);
+- CA verification;
 - SNI;
 - hostname verification;
-- timeout de handshake/leitura/escrita;
-- certificado/chave do servidor;
-- opcional mTLS/client cert;
-- erros distintos de handshake, CA, timeout e protocolo.
+- handshake/read/write timeout;
+- server certificate/key;
+- optional mTLS/client cert;
+- distinct errors for handshake, CA, timeout and protocol.
 
-### 3.6 DNS portátil
+### 3.6 Portable DNS
 
-Hoje `http_get_url`/`net_dns_*_system` usam `/etc/resolv.conf`, o que é Linux-only.
+Today `http_get_url`/`net_dns_*_system` use `/etc/resolv.conf`, which is Linux-only.
 
-Para o DBMesh em Windows/macOS:
+For DBMesh on Windows/macOS:
 
-- implementar resolução portátil (system resolver) em `seed-libs/net`;
-- ou exigir endpoints por IP no MVP e documentar a limitação;
-- ou permitir resolver configurado/`resolver` explícito.
+- implement portable resolution (system resolver) in `seed-libs/net`;
+- or require IP endpoints in the MVP and document the limitation;
+- or allow a configured resolver/explicit `resolver`.
 
-Decisão recomendada:
+Recommended decision:
 
-- MVP aceita IP literal + hostname via resolvedor explícito;
-- Fase 0 adiciona resolução de sistema portátil;
-- URLs públicas com hostname só depois disso.
+- MVP accepts literal IP + hostname via explicit resolver;
+- Phase 0 adds portable system resolution;
+- public URLs with hostname only after that.
 
-Sem isso, o product não é “DNS-like” de verdade no Windows/macOS.
+Without this, the product is not truly "DNS-like" on Windows/macOS.
 
-### 3.7 Segurança e limites
+### 3.7 Security and limits
 
-Obrigatório:
+Mandatory:
 
-- TLS fora de loopback;
-- limite de header/body;
-- timeout de request total;
+- TLS outside loopback;
+- header/body limit;
+- total request timeout;
 - slowloris protection;
-- limite de conexões;
+- connection limit;
 - rate limit;
-- validação de header;
-- não logar Authorization/body sensível;
-- resposta 401/403/429 consistente;
-- `Cache-Control: no-store` em dados autenticados;
-- `Vary`/CORS quando aplicável.
+- header validation;
+- do not log Authorization/sensitive body;
+- consistent 401/403/429 response;
+- `Cache-Control: no-store` on authenticated data;
+- `Vary`/CORS when applicable.
 
 ---
 
-## 4. Gates de aceitação
+## 4. Acceptance gates
 
-A Fase 0 só fecha quando:
+Phase 0 only closes when:
 
-1. Um servidor HTTP em Seed responde `POST /v1/query` com JSON e headers.
-2. Um servidor HTTP em Seed responde 401/403/429 com JSON.
-3. Um servidor HTTP em Seed responde path params (`/v1/datasets/{name}/changes`).
-4. Um cliente HTTP em Seed envia POST com body, Authorization e
+1. A Seed HTTP server responds to `POST /v1/query` with JSON and headers.
+2. A Seed HTTP server responds 401/403/429 with JSON.
+3. A Seed HTTP server responds to path params (`/v1/datasets/{name}/changes`).
+4. A Seed HTTP client sends POST with body, Authorization and
    `Idempotency-Key`.
-5. Um cliente HTTPS em Seed envia POST com CA e rejeita CA inválida.
-6. Um servidor HTTPS em Seed aceita POST com cert/chave.
-7. Snapshot paginado > 10 MiB funciona sem estourar 1 MiB por resposta.
-8. Keep-alive, timeout, body limit e slowloris têm testes.
-9. O comportamento é equivalente em Linux, Windows e macOS.
-10. Nenhum segredo aparece em logs/erros.
-11. O DBMesh provider consegue montar as rotas do MVP sem depender de rotas
-    estáticas do `http`.
-12. O consumer consegue chamar operations/outbox via HTTPS.
+5. A Seed HTTPS client sends POST with CA and rejects an invalid CA.
+6. A Seed HTTPS server accepts POST with cert/key.
+7. A paginated snapshot > 10 MiB works without exceeding 1 MiB per response.
+8. Keep-alive, timeout, body limit and slowloris have tests.
+9. Behavior is equivalent on Linux, Windows and macOS.
+10. No secret appears in logs/errors.
+11. The DBMesh provider can build the MVP routes without depending on static
+    `http` routes.
+12. The consumer can call operations/outbox over HTTPS.
 
 ---
 
-## 5. Fora de escopo da Fase 0
+## 5. Out of scope for Phase 0
 
 - HTTP/2;
 - HTTP/3/QUIC;
 - WebSocket;
 - gRPC;
-- compressão obrigatória;
-- framework MVC;
+- mandatory compression;
+- MVC framework;
 - callbacks/function values;
-- roteamento com regex complexo;
-- proxy reverso embutido.
+- routing with complex regex;
+- embedded reverse proxy.
 
 ---
 
-## 6. Plano de implementação
+## 6. Implementation plan
 
-### P0 — Resposta com headers/JSON
+### P0 — Response with headers/JSON
 
 - `http_response_headers`;
 - `http_response_json`;
-- helpers de headers;
-- testes de injeção/limites.
+- header helpers;
+- injection/limit tests.
 
-### P1 — Primitivas de conexão
+### P1 — Connection primitives
 
 - target/path/query/url encode/decode;
-- documentar o loop accept → read → dispatch → write;
-- testes com POST.
+- document the accept → read → dispatch → write loop;
+- tests with POST.
 
-### P2 — Cliente HTTP genérico
+### P2 — Generic HTTP client
 
-- request com método/headers/body;
-- timeout/limites;
-- POST para operations/outbox.
+- request with method/headers/body;
+- timeout/limits;
+- POST to operations/outbox.
 
-### P3 — HTTPS genérico
+### P3 — Generic HTTPS
 
-- conexão TLS servidor/cliente;
+- server/client TLS connection;
 - POST/headers/body;
 - CA/hostname/SNI;
-- testes de falha TLS.
+- TLS failure tests.
 
-### P4 — Streaming/paginação
+### P4 — Streaming/pagination
 
 - chunked/streaming;
-- limites configuráveis;
+- configurable limits;
 - snapshot > 10 MiB.
 
-### P5 — DNS portátil
+### P5 — Portable DNS
 
-- resolução de sistema em Windows/macOS;
-- testes com hostname local.
+- system resolution on Windows/macOS;
+- tests with a local hostname.
 
-### P6 — Integração DBMesh
+### P6 — DBMesh integration
 
-- provider usa primitivas da Fase 0;
-- consumer usa cliente HTTPS;
-- testes end-to-end.
+- provider uses Phase 0 primitives;
+- consumer uses the HTTPS client;
+- end-to-end tests.
 
 ---
 
-## 7. Impacto no DBMesh
+## 7. Impact on DBMesh
 
-Bloqueado até P0-P3:
+Blocked until P0-P3:
 
-- API HTTP do provider;
+- provider HTTP API;
 - consumer HTTP/HTTPS;
 - operations/outbox.
 
-Pode começar antes de P5:
+Can start before P5:
 
-- endpoints por IP/loopback;
-- testes locais.
+- endpoints by IP/loopback;
+- local tests.
 
-Não iniciar antes de P0-P3:
+Do not start before P0-P3:
 
 - `POST /v1/query`;
 - `POST /v1/operations`;
 - `POST /v1/outbox`;
-- autenticação por header;
-- respostas JSON com rate limit/idempotência.
+- header authentication;
+- JSON responses with rate limit/idempotency.
 
 ---
 
-## 8. Decisões abertas
+## 8. Open decisions
 
-1. Chunked é obrigatório no MVP ou paginação < 1 MiB basta?
-2. Qual biblioteca TLS é o caminho oficial: OpenSSL via `http_tls` ou `tls` puro?
-3. mTLS é MVP ou fase 2?
-4. DNS portátil entra na Fase 0 ou o MVP exige IP?
-5. Limite máximo de body por rota: global ou por dataset?
-6. Compressão gzip no MVP?
-7. `http_tls` deve expor sessão `bytes` ou um handle opaco `int`?
-8. Como representar headers multi-valor (`Set-Cookie`, `Vary`)?
+1. Is chunked mandatory in the MVP, or is pagination < 1 MiB enough?
+2. Which TLS library is the official path: OpenSSL via `http_tls` or pure `tls`?
+3. Is mTLS MVP or phase 2?
+4. Does portable DNS go into Phase 0, or does the MVP require IP?
+5. Maximum body limit per route: global or per dataset?
+6. gzip compression in the MVP?
+7. Should `http_tls` expose a `bytes` session or an opaque `int` handle?
+8. How to represent multi-value headers (`Set-Cookie`, `Vary`)?

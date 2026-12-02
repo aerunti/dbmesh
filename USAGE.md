@@ -1,69 +1,70 @@
-# Uso
+# Usage
 
-Este guia cobre configuração, CLI, API HTTP e os cenários principais. Para
-instalar, veja [INSTALL.md](INSTALL.md).
+This guide covers configuration, the CLI, the HTTP API and the main scenarios.
+For installation see [INSTALL.md](INSTALL.md).
 
-## 1. Configuração
+## 1. Configuration
 
-A configuração é um arquivo `chave=valor`, uma por linha; linhas vazias e
-linhas iniciadas por `#` são ignoradas. A mesma estrutura serve para provider,
-sink, edge, registry e daemon.
+Configuration is a `key=value` file, one entry per line; blank lines and lines
+starting with `#` are ignored. The same structure serves provider, sink, edge,
+registry and daemon.
 
-### 1.1 Campos
+### 1.1 Fields
 
-| Chave | Default | Uso |
+| Key | Default | Purpose |
 |---|---|---|
 | `kind` | `sqlite` | `sqlite`, `postgres`, `mysql`, `mariadb`, `edge`, `registry` |
-| `host` | `127.0.0.1` | host do banco remoto |
-| `dbport` | `5432` | porta do banco remoto |
-| `user`, `password`, `database` | vazio | credenciais do banco remoto |
-| `sqlite` | `source.db` | caminho do SQLite (source, sink, edge ou registry) |
-| `port` | `18580` | porta HTTP do provider/registry/edge |
-| `token` | vazio | Bearer token; vazio desabilita auth |
-| `grant_secret` | vazio | segredo HMAC para grants/eventos |
-| `signature_scheme` | `hmac` | `hmac` ou `ed25519` |
-| `grant_public_key` | vazio | chave pública Ed25519 (hex, 32 bytes) |
-| `grant_private_key` | vazio | chave privada Ed25519 (hex, 32 bytes) |
-| `grant_max_events` | `100` | teto de eventos por grant |
-| `grant_ttl_seconds` | `86400` | validade do grant |
-| `page_max_bytes` | `33554432` | limite de página no snapshot chunked |
-| `response_max_bytes` | `33554432` | limite de resposta no consumer |
-| `require_event_signature` | `false` | exige assinatura também em lotes online |
-| `require_manifest_signature` | `false` | consumer exige manifesto assinado |
-| `outbox_max_attempts` | `5` | tentativas antes de dead-letter |
-| `outbox_batch_limit` | `100` | eventos por claim |
-| `outbox_lease_ms` | `30000` | duração do lease |
-| `outbox_base_backoff_ms` | `1000` | backoff inicial |
-| `outbox_max_backoff_ms` | `60000` | teto do backoff |
-| `dataset` | `items` | nome publicado (rota/estado/manifesto) |
-| `table` | vazio | tabela/view de origem; vazio usa `dataset` |
-| `primary_key` | `id` | coluna publicada como chave primária |
-| `role` | `production` | `production`, `reference` ou `edge` |
-| `access` | `authenticated` | `authenticated` ou `public` (leitura anônima) |
-| `write_mode` | `central-first` (items) / `none` (genérico) | `central-first` ou `none` |
-| `dataset_version` | `1` | versão publicada do dataset |
-| `schema_version` | `1` | versão do schema (muda → re-snapshot) |
-| `column` | quatro colunas padrão | `nome|tipo`; repetível |
-| `provider` | vazio | `id|host:porta|token|trust`; repetível (registry) |
-| `sync_interval_ms` | `5000` | intervalo do `sync-daemon` |
-| `sync_max_cycles` | `0` | ciclos do daemon; `0` = infinito |
-| `tls_cert`, `tls_key`, `client_ca` | vazio | proxy mTLS |
-| `rate_limit_per_minute` | `0` | 0 desabilita |
-| `rate_limit_window_ms` | `60000` | janela do rate limit |
-| `cors_allow_origin` | vazio | `*` ou origem exata |
-| `cors_allow_methods` | `GET,POST,OPTIONS` | métodos do preflight |
-| `cors_allow_headers` | `Authorization,...` | headers do preflight |
-| `cors_max_age` | `600` | cache do preflight |
-| `metrics_outbox_db` | vazio | outbox exposto nas métricas do registry |
+| `host` | `127.0.0.1` | remote database host |
+| `dbport` | `5432` | remote database port |
+| `user`, `password`, `database` | empty | remote database credentials |
+| `sqlite` | `source.db` | SQLite path (source, sink, edge or registry) |
+| `port` | `18580` | provider/registry/edge HTTP port |
+| `token` | empty | Bearer token; empty disables auth |
+| `grant_secret` | empty | HMAC secret for grants/events/manifest |
+| `signature_scheme` | `hmac` | `hmac` or `ed25519` |
+| `grant_public_key` | empty | Ed25519 public key (32 bytes hex) |
+| `grant_private_key` | empty | Ed25519 private key (32 bytes hex) |
+| `grant_max_events` | `100` | events per grant cap |
+| `grant_ttl_seconds` | `86400` | grant validity |
+| `page_max_bytes` | `33554432` | chunked snapshot page limit |
+| `response_max_bytes` | `33554432` | consumer response limit |
+| `require_event_signature` | `false` | require signatures on online batches too |
+| `require_manifest_signature` | `false` | consumer requires a signed manifest |
+| `require_batch_checksum` | `false` | consumer requires snapshot/change checksums |
+| `outbox_max_attempts` | `5` | attempts before dead-letter |
+| `outbox_batch_limit` | `100` | events per claim |
+| `outbox_lease_ms` | `30000` | lease duration |
+| `outbox_base_backoff_ms` | `1000` | initial backoff |
+| `outbox_max_backoff_ms` | `60000` | backoff ceiling |
+| `dataset` | `items` | published name (route/state/manifest) |
+| `table` | empty | source table/view; empty uses `dataset` |
+| `primary_key` | `id` | published primary key column |
+| `role` | `production` | `production`, `reference` or `edge` |
+| `access` | `authenticated` | `authenticated` or `public` (anonymous reads) |
+| `write_mode` | `central-first` (items) / `none` (generic) | `central-first` or `none` |
+| `dataset_version` | `1` | published dataset version |
+| `schema_version` | `1` | schema version (change triggers re-snapshot) |
+| `column` | four default columns | `name|type`; repeatable |
+| `provider` | empty | `id|host:port|token|trust`; repeatable (registry) |
+| `sync_interval_ms` | `5000` | `sync-daemon` interval |
+| `sync_max_cycles` | `0` | daemon cycles; `0` = forever |
+| `tls_cert`, `tls_key`, `client_ca` | empty | mTLS proxy |
+| `rate_limit_per_minute` | `0` | 0 disables |
+| `rate_limit_window_ms` | `60000` | rate-limit window |
+| `cors_allow_origin` | empty | `*` or an exact origin |
+| `cors_allow_methods` | `GET,POST,OPTIONS` | preflight methods |
+| `cors_allow_headers` | `Authorization,...` | preflight headers |
+| `cors_max_age` | `600` | preflight cache |
+| `metrics_outbox_db` | empty | outbox exposed in registry metrics |
 
-### 1.2 Provider SQLite
+### 1.2 SQLite provider
 
 ```ini
 kind=sqlite
 sqlite=/var/lib/dbmesh/source.db
 port=18585
 token=secret
-grant_secret=segredo-hmac
+grant_secret=hmac-secret
 grant_max_events=100
 grant_ttl_seconds=86400
 page_max_bytes=33554432
@@ -71,7 +72,7 @@ rate_limit_per_minute=120
 cors_allow_origin=*
 ```
 
-### 1.3 Provider PostgreSQL
+### 1.3 PostgreSQL provider
 
 ```ini
 kind=postgres
@@ -84,7 +85,7 @@ port=18590
 token=secret
 ```
 
-### 1.4 Provider MySQL/MariaDB
+### 1.4 MySQL/MariaDB provider
 
 ```ini
 kind=mysql
@@ -122,8 +123,8 @@ token=secret
 response_max_bytes=33554432
 ```
 
-O sink não precisa de `grant_secret` para leitura. Para assinar eventos do
-outbox, informe `grant_secret` ou as chaves Ed25519.
+The sink needs no `grant_secret` for reading. To sign outbox events, set
+`grant_secret` or Ed25519 keys.
 
 ### 1.6 Edge
 
@@ -134,7 +135,7 @@ port=18610
 token=secret
 ```
 
-O edge lê `items_sync` e `dbmesh_sync_state`; ele não escreve.
+The edge reads `items_sync` and `dbmesh_sync_state`; it never writes.
 
 ### 1.7 Registry
 
@@ -148,7 +149,7 @@ provider=p2|127.0.0.1:18590|secret|10
 metrics_outbox_db=/var/lib/dbmesh/sink.db
 ```
 
-### 1.8 Dataset genérico
+### 1.8 Generic dataset
 
 ```ini
 kind=sqlite
@@ -168,16 +169,15 @@ column=price|text
 column=version|int64
 ```
 
-O provider publica `/v1/datasets/catalog/{schema,snapshot,changes}` e
-`/v1/query`. Com `role=reference`/`write_mode=none` o manifesto sai com
-`operations=[]`; cada tabela ganha `<tabela>_change_log` e triggers
-`<tabela>_cdc_*`, e o consumer aplica snapshot e mudanças incrementalmente.
+The provider publishes `/v1/datasets/catalog/{schema,snapshot,changes}` and
+`/v1/query`. With `role=reference`/`write_mode=none` the manifest has
+`operations=[]`; each table gets `<table>_change_log` and `<table>_cdc_*`
+triggers, and the consumer applies snapshots and incremental changes.
 
-Para aceitar escrita central-first, troque `role=production` e
-`write_mode=central-first` e configure `grant_secret` (ou chaves Ed25519). Sem
-`write_mode`, um dataset genérico é read-only. As
-operações são `<dataset>.create/update/delete` e o payload leva todas as colunas
-publicadas exceto `version`:
+To accept central-first writes, switch to `role=production` and
+`write_mode=central-first` and configure `grant_secret` (or Ed25519 keys).
+Operations are `<dataset>.create/update/delete`; the payload carries every
+published column except `version`:
 
 ```sh
 curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
@@ -186,19 +186,20 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18593/v1/operations
 ```
 
-O servidor atribui `version`, aplica idempotência por `operation_id` e aceita
-`expected_version` no payload. Grants offline usam `allowed_operations` com os
-mesmos nomes. A tabela precisa publicar `id` (int64) e `version` (int64).
+The server assigns `version`, enforces `operation_id` idempotency and accepts
+`expected_version`. Offline grants use the same operation names in
+`allowed_operations`. The table must publish `id` (int64) and `version`
+(int64). Without `write_mode`, a generic dataset is read-only.
 
 ### 1.9 Ed25519
 
 ```ini
 signature_scheme=ed25519
-grant_public_key=<32 bytes em hex>
-grant_private_key=<32 bytes em hex>
+grant_public_key=<32 bytes hex>
+grant_private_key=<32 bytes hex>
 ```
 
-Gere um par com um seed de 32 bytes e `ed25519-pub`:
+Generate a pair from a 32-byte seed and `ed25519-pub`:
 
 ```sh
 SEED=$(openssl rand -hex 32)
@@ -210,19 +211,19 @@ SEED=$(openssl rand -hex 32)
 ```text
 serve CONFIG             provider/edge HTTP
 registry-serve CONFIG    registry HTTP
-registry-crawl CONFIG    crawl único
-sync PORT SINK TOKEN     sync para sink SQLite
-sync-config CONFIG       sync com config
-sync-daemon CONFIG       sync contínuo
-dump-config CONFIG       dump do sink
-seed DB                  dataset de exemplo
-seed-large DB            100 linhas grandes para streaming
-mutate DB                update/insert/delete de exemplo
-evolve-add DB            adiciona a coluna sku
-evolve-rename DB         renomeia price para cost
-schema-show SINK         schema version + colunas
-schema-row SINK          primeira linha no schema atual
-count SINK               contagem e soma de tamanho
+registry-crawl CONFIG    one-shot crawl
+sync PORT SINK TOKEN     sync into a SQLite sink
+sync-config CONFIG       sync from a config file
+sync-daemon CONFIG       continuous sync
+dump-config CONFIG       dump the sink
+seed DB                  sample dataset
+seed-large DB            100 large rows for streaming
+mutate DB                sample update/insert/delete
+evolve-add DB            add the sku column
+evolve-rename DB         rename price to cost
+schema-show SINK         schema version + columns
+schema-row SINK          first row under the current schema
+count SINK               row count and total size
 post PORT TOKEN BODY     POST /v1/echo
 outbox-post PORT TOKEN BODY
 operate PORT TOKEN BODY  POST /v1/operations
@@ -241,10 +242,10 @@ ed25519-sign SEED MESSAGE
 
 ## 3. API
 
-Todas as rotas, exceto health/ready, usam `Authorization: Bearer TOKEN` ou
-`X-DBMesh-Key: TOKEN`.
+Every route except health/ready (and public reads) uses
+`Authorization: Bearer TOKEN` or `X-DBMesh-Key: TOKEN`.
 
-### 3.1 Manifesto e schema
+### 3.1 Manifest and schema
 
 ```sh
 curl -H 'Authorization: Bearer secret' http://127.0.0.1:18585/v1/manifest
@@ -252,50 +253,50 @@ curl -H 'Authorization: Bearer secret' \
   http://127.0.0.1:18585/v1/datasets/items/schema
 ```
 
-O manifesto declara `role`, `write_mode`, colunas, operações e parâmetros de
-sync. Um edge publica `role: "edge"` e `write_mode: "none"`.
+The manifest declares `role`, `write_mode`, columns, operations and sync
+parameters. An edge publishes `role: "edge"` and `write_mode: "none"`.
 
-Quando o provider tem `grant_secret` ou chaves Ed25519, o manifesto inclui
-`"signature"` no fim do corpo, cobrindo o JSON sem esse campo. O consumer
-verifica automaticamente se tiver a mesma chave; para exigir assinatura use:
+When the provider has `grant_secret` or Ed25519 keys, the manifest includes a
+trailing `"signature"` covering the JSON without that field. The consumer
+verifies it automatically if it has the same key; to require a signature:
 
 ```ini
 # provider
-grant_secret=segredo
-# ou
+grant_secret=secret
+# or
 signature_scheme=ed25519
 grant_public_key=<hex>
 grant_private_key=<hex>
 
 # consumer
-grant_secret=segredo
+grant_secret=secret
 require_manifest_signature=1
 ```
 
-Sem `require_manifest_signature`, um manifesto não assinado continua aceito
-para compatibilidade; com a flag, ausência/invalidade falha o sync
+Without `require_manifest_signature`, an unsigned manifest is still accepted for
+compatibility; with the flag, absence or an invalid signature fails the sync
 (`MANIFEST_SIGNATURE_REQUIRED`, `MANIFEST_SIGNATURE_INVALID`,
 `MANIFEST_SIGNATURE_UNAVAILABLE`).
 
-### 3.1.1 Discovery e leitura pública
+### 3.1.1 Discovery and public reads
 
 ```sh
 curl http://127.0.0.1:18585/.well-known/dbmesh.json
 ```
 
-O discovery (`dbmesh/discovery/v1`) é público e informa nome, `access`,
-`auth.required`, manifesto e endpoints de schema/snapshot/changes/query.
+Discovery (`dbmesh/discovery/v1`) is public and reports the name, `access`,
+`auth.required`, manifest and schema/snapshot/changes/query endpoints.
 
-Com `access=public`, as rotas de leitura aceitam requisições sem token, sempre
-sujeitas ao rate limit configurado:
+With `access=public`, read routes accept requests without a token, always under
+the configured rate limit:
 
 ```ini
 access=public
 rate_limit_per_minute=120
 ```
 
-Escrita (`/v1/operations`, `/v1/offline-grants`, `/v1/outbox`) e
-`/v1/metrics` continuam exigindo `Authorization: Bearer TOKEN`.
+Writes (`/v1/operations`, `/v1/offline-grants`, `/v1/outbox`) and `/v1/metrics`
+still require `Authorization: Bearer TOKEN`.
 
 ### 3.2 Snapshot
 
@@ -304,14 +305,14 @@ curl -H 'Authorization: Bearer secret' \
   'http://127.0.0.1:18585/v1/datasets/items/snapshot?page=1&limit=100'
 ```
 
-Resposta:
+Response:
 
 ```json
 {"columns":["id","name","price","version"],"rows":[[1,"alpha","10.00",1]],
- "row_count":1,"watermark":2,"next_page":0}
+ "row_count":1,"watermark":2,"next_page":0,"checksum":"<sha256 hex>"}
 ```
 
-Acima do limite, o provider responde `413 PAGE_TOO_LARGE`.
+Above the limit the provider answers `413 PAGE_TOO_LARGE`.
 
 ### 3.3 Change feed
 
@@ -320,10 +321,15 @@ curl -H 'Authorization: Bearer secret' \
   'http://127.0.0.1:18585/v1/datasets/items/changes?cursor=0&limit=100'
 ```
 
-O cursor é a sequência de `items_change_log`. Upserts trazem `values`; deletes
-trazem `key` e `version`.
+The cursor is the `items_change_log` sequence. Upserts carry `values`; deletes
+carry `key` and `version`. Change batches also carry a trailing `checksum`.
 
-### 3.4 Query read-only
+The consumer recomputes the SHA-256 of the body without `checksum`. A mismatch
+fails the sync with `BATCH_CHECKSUM_INVALID`; with `require_batch_checksum=1` a
+missing checksum fails with `BATCH_CHECKSUM_REQUIRED`. Without the flag, batches
+without a checksum are still accepted for compatibility.
+
+### 3.4 Read-only query
 
 ```sh
 curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
@@ -332,10 +338,10 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18585/v1/query
 ```
 
-Colunas publicadas e operadores `eq`, `ne`, `gt`, `gte`, `lt`, `lte`; não há
-SQL arbitrário.
+Published columns and the operators `eq`, `ne`, `gt`, `gte`, `lt`, `lte`; there
+is no arbitrary SQL.
 
-### 3.5 Operations central-first
+### 3.5 Central-first operations
 
 ```sh
 curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
@@ -344,21 +350,21 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18585/v1/operations
 ```
 
-- mesmo `operation_id` + payload → `duplicate`;
-- payload diferente → `409 OPERATION_CONFLICT`;
-- `payload.expected_version` → `409 CONFLICT` se divergir.
+- same `operation_id` + payload → `duplicate`;
+- different payload → `409 OPERATION_CONFLICT`;
+- `payload.expected_version` → `409 CONFLICT` on mismatch.
 
-### 3.6 Grants offline
+### 3.6 Offline grants
 
 ```sh
 curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
-  -d '{"grant_id":"og-1","device_id":"pdv-42",
+  -d '{"grant_id":"og-1","device_id":"pos-42",
        "allowed_operations":["item.create"],"max_events":10}' \
   http://127.0.0.1:18585/v1/offline-grants
 ```
 
-O lote offline envia `"offline": true`, o token completo em `"grant"` e uma
-assinatura por evento:
+An offline batch sends `"offline": true`, the full token in `"grant"` and one
+signature per event:
 
 ```json
 {"offline":true,"grant":{...},
@@ -366,13 +372,13 @@ assinatura por evento:
             "payload":"...","signature":"..."}]}
 ```
 
-Assinatura de evento (HMAC ou Ed25519):
+Event signature (HMAC or Ed25519):
 
 ```text
 len(event_id):event_id|len(idempotency_key):idempotency_key|len(type):type|len(payload):payload
 ```
 
-### 3.7 Outbox local
+### 3.7 Local outbox
 
 ```sh
 ./out/dbmesh outbox-add sink.db e1
@@ -381,7 +387,7 @@ len(event_id):event_id|len(idempotency_key):idempotency_key|len(type):type|len(p
 ./out/dbmesh outbox-show sink.db
 ```
 
-Estados: `pending`, `inflight`, `acked`, `dead`.
+States: `pending`, `inflight`, `acked`, `dead`.
 
 ### 3.8 Registry
 
@@ -393,7 +399,7 @@ curl -H 'Authorization: Bearer regsecret' \
   'http://127.0.0.1:18600/v1/registry/datasets?q=items'
 ```
 
-Consulta federada:
+Federated query:
 
 ```sh
 curl -H 'Authorization: Bearer regsecret' -H 'Content-Type: application/json' \
@@ -404,7 +410,7 @@ curl -H 'Authorization: Bearer regsecret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18600/v1/registry/query
 ```
 
-### 3.9 Observabilidade
+### 3.9 Observability
 
 ```sh
 curl http://127.0.0.1:18585/v1/health
@@ -412,10 +418,10 @@ curl http://127.0.0.1:18585/v1/ready
 curl -H 'Authorization: Bearer secret' http://127.0.0.1:18585/v1/metrics
 ```
 
-`/v1/ready` responde `503` quando a fonte falha. `/v1/metrics` traz requests por
-rota, latência, watermark, queries, dataset e outbox.
+`/v1/ready` answers `503` when the source fails. `/v1/metrics` reports requests
+per route, latency, watermark, queries, dataset and outbox.
 
-### 3.10 Rate limit e CORS
+### 3.10 Rate limit and CORS
 
 ```ini
 rate_limit_per_minute=120
@@ -423,19 +429,19 @@ rate_limit_window_ms=60000
 cors_allow_origin=https://app.example
 ```
 
-Excedente: `429 RATE_LIMITED` com `Retry-After` e `X-RateLimit-*`. Preflight
-`OPTIONS` responde `204`.
+Excess traffic gets `429 RATE_LIMITED` with `Retry-After` and `X-RateLimit-*`.
+`OPTIONS` preflight answers `204`.
 
-## 4. Cenários completos
+## 4. Full scenarios
 
-### 4.1 Sync único
+### 4.1 One-shot sync
 
 ```sh
 ./out/dbmesh sync 18585 /var/lib/dbmesh/sink.db secret
 ./out/dbmesh dump /var/lib/dbmesh/sink.db
 ```
 
-### 4.2 Sync contínuo
+### 4.2 Continuous sync
 
 ```ini
 kind=sqlite
@@ -449,6 +455,9 @@ sync_max_cycles=0
 ```sh
 ./out/dbmesh sync-daemon sink.conf
 ```
+
+The interval uses `sleep_ms` (portable: `nanosleep` on Linux/macOS, `Sleep` on
+Windows).
 
 ### 4.3 Edge
 
@@ -476,7 +485,7 @@ curl --cacert ca.pem --cert client.pem --key client.key \
   https://localhost:18620/v1/health
 ```
 
-### 4.5 Dataset genérico
+### 4.5 Generic dataset
 
 ```sh
 ./out/dbmesh serve catalog-provider.conf
@@ -486,7 +495,7 @@ curl -H 'Authorization: Bearer secret' \
   'http://127.0.0.1:18593/v1/datasets/catalog/snapshot?page=1&limit=10'
 ```
 
-O registry descobre o dataset e a federation consulta pelo nome `catalog`.
+The registry discovers the dataset and federation queries it by name.
 
 ### 4.6 Schema evolution
 
@@ -499,17 +508,19 @@ column=version|int64
 column=sku|text
 ```
 
-O consumer adiciona a coluna, refaz o snapshot quando `schema_version` muda e
-não remove colunas antigas do sink.
+The consumer adds the column, re-snapshots when `schema_version` changes and
+does not drop old sink columns.
 
 ## 5. Troubleshooting
 
-| Sintoma | Causa provável |
+| Symptom | Likely cause |
 |---|---|
-| `canonical request failed` / 401 | token incorreto ou ausente |
-| `GRANT_EXPIRED` | janela do grant vencida; emita outro |
-| `EVENT_SIGNATURE_INVALID` | assinatura de evento ou chave errada |
-| `PAGE_TOO_LARGE` | aumente `page_max_bytes`/`response_max_bytes` |
-| `sync ok` mas sem linhas | confira `dump-config` e `schema_version` |
-| `409 OPERATION_CONFLICT` | mesmo `operation_id` com payload diferente |
-| `429 RATE_LIMITED` | reduza a taxa ou aumente `rate_limit_per_minute` |
+| `canonical request failed` / 401 | wrong or missing token |
+| `GRANT_EXPIRED` | grant window expired; issue another |
+| `EVENT_SIGNATURE_INVALID` | wrong event signature or key |
+| `MANIFEST_SIGNATURE_INVALID` | wrong manifest key or tampered manifest |
+| `BATCH_CHECKSUM_INVALID` | corrupted snapshot/change body |
+| `PAGE_TOO_LARGE` | raise `page_max_bytes`/`response_max_bytes` |
+| `sync ok` but no rows | check `dump-config` and `schema_version` |
+| `409 OPERATION_CONFLICT` | same `operation_id` with a different payload |
+| `429 RATE_LIMITED` | lower the rate or raise `rate_limit_per_minute` |

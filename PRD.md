@@ -1,373 +1,386 @@
 # DBMesh — Product Requirements Document (PRD)
 
-- **Produto:** DBMesh
-- **Versão do documento:** 0.1
-- **Status:** draft para revisão
-- **Data:** 2026-12-02
-- **Nome de trabalho:** DBMesh (verificar marca/domínio antes de lançamento)
-- **Escopo:** MVP com SQLite, MySQL e PostgreSQL
-- **Fora do MVP:** Ridge e outros bancos
+- **Product:** DBMesh
+- **Document version:** 0.1
+- **Status:** draft for review
+- **Date:** 2026-12-02
+- **Working name:** DBMesh (verify trademark/domain before launch)
+- **Scope:** MVP with SQLite, MySQL and PostgreSQL
+- **Out of MVP scope:** Ridge and other databases
 
 ---
 
-## 1. Resumo executivo
+## 1. Executive summary
 
-DBMesh é uma malha de datasets SQL para empresas e aplicações que precisam
-compartilhar, replicar e manter cópias locais de dados entre bancos diferentes.
+DBMesh is a mesh of SQL datasets for companies and applications that need to
+share, replicate and keep local copies of data across different databases.
 
-O produto tem dois lados:
+The product has two sides:
 
-1. **Provider**: roda ao lado do banco de origem e publica datasets (views),
-   manifesto, snapshots, feeds de mudança e operações de escrita de domínio.
-2. **Consumer**: aplicação, daemon, CLI ou ETL que assina datasets e mantém uma
-   réplica, cache ou materialized view em SQLite, MySQL ou PostgreSQL.
+1. **Provider**: runs alongside the source database and publishes datasets
+   (views), manifest, snapshots, change feeds and domain write operations.
+2. **Consumer**: application, daemon, CLI or ETL that subscribes to datasets and
+   keeps a replica, cache or materialized view in SQLite, MySQL or PostgreSQL.
 
-O caminho padrão é **central-first**: a escrita acontece no banco de produção da
-empresa e o consumidor recebe uma réplica de leitura. A exceção é a
-**contingência offline autorizada**: quando a rede falha, operações explicitamente
-permitidas (por exemplo, venda em dinheiro no PDV ou marcação de ponto) podem ser
-gravadas localmente, com durabilidade e outbox, e sincronizadas depois.
+The default path is **central-first**: writes happen in the company's production
+database and the consumer receives a read replica. The exception is the
+**authorized offline contingency**: when the network fails, explicitly permitted
+operations (for example, cash sales at the POS or time clock punches) can be
+written locally, with durability and an outbox, and synchronized later.
 
-DBMesh não é um banco de dados novo, não é um ORM e não substitui PostgreSQL,
-MySQL ou SQLite. Ele é a camada de contrato, descoberta, autorização, federação e
-sincronização entre bancos existentes.
-
----
-
-## 2. Problema
-
-Empresas mantêm os mesmos dados em vários lugares:
-
-- banco central de produção;
-- réplicas de relatórios;
-- caches locais em aplicações;
-- PDVs e dispositivos de campo;
-- bases de referência (CNPJ, CEP, empresas, preços públicos);
-- parceiros e outras empresas que precisam consumir ou compartilhar dados.
-
-As soluções atuais exigem uma combinação de ETL, CDC, APIs ad hoc, replicação
-proprietária e sincronização feita à mão. Isso cria:
-
-- contratos de dados informais e divergentes;
-- credenciais de banco expostas;
-- dificuldade de separar dados públicos de privados;
-- réplicas desatualizadas ou inconsistentes;
-- perda de operações offline;
-- duplicação de dados em várias ferramentas;
-- dificuldade de descobrir quem publica qual dataset e com qual contrato.
+DBMesh is not a new database, is not an ORM and does not replace PostgreSQL,
+MySQL or SQLite. It is the contract, discovery, authorization, federation and
+synchronization layer between existing databases.
 
 ---
 
-## 3. Objetivos
+## 2. Problem
 
-### 3.1 Objetivos do produto
+Companies keep the same data in several places:
 
-- Publicar datasets SQL com contrato explícito (schema, chave, versão, acesso,
-  modo de sincronização).
-- Permitir que consumidores mantenham réplicas/caches locais atualizados de
-  forma incremental, verificável e resiliente.
-- Separar claramente dados públicos, autenticados e privados.
-- Padronizar o caminho central-first para escrita.
-- Permitir contingência offline apenas quando explicitamente autorizada.
-- Funcionar com SQLite, MySQL e PostgreSQL no MVP.
-- Reduzir o custo operacional de ETL/replicação para casos comuns.
+- central production database;
+- reporting replicas;
+- local caches in applications;
+- POS terminals and field devices;
+- reference databases (CNPJ, CEP, companies, public prices);
+- partners and other companies that need to consume or share data.
 
-### 3.2 Objetivos de negócio
+Current solutions require a combination of ETL, CDC, ad hoc APIs, proprietary
+replication and hand-made synchronization. This creates:
 
-- Servir dados de referência (CNPJ, CEP) com alta fan-out e leitura local.
-- Sincronizar catálogo/preço/estoque para PDVs.
-- Alimentar réplicas de relatórios sem sobrecarregar produção.
-- Criar uma base para compartilhamento de dados entre empresas.
+- informal and divergent data contracts;
+- exposed database credentials;
+- difficulty separating public from private data;
+- outdated or inconsistent replicas;
+- loss of offline operations;
+- duplication of data across several tools;
+- difficulty discovering who publishes which dataset and under which contract.
 
-### 3.3 Não objetivos do MVP
+---
 
-- Substituir bancos de dados existentes.
-- Ser um banco distribuído com transações globais.
-- Implementar 2PC/XA como modo padrão.
-- Implementar sharding/rebalanceamento automático.
-- Implementar multi-master genérico.
-- Suportar escrita SQL arbitrária em bancos de produção.
-- Incluir Ridge ou outros bancos além de SQLite, MySQL e PostgreSQL.
-- Ser um ORM.
-- Ser um data lake ou warehouse.
+## 3. Objectives
+
+### 3.1 Product objectives
+
+- Publish SQL datasets with an explicit contract (schema, key, version, access,
+  synchronization mode).
+- Allow consumers to keep local replicas/caches up to date incrementally,
+  verifiably and resiliently.
+- Clearly separate public, authenticated and private data.
+- Standardize the central-first path for writes.
+- Allow offline contingency only when explicitly authorized.
+- Work with SQLite, MySQL and PostgreSQL in the MVP.
+- Reduce the operational cost of ETL/replication for common cases.
+
+### 3.2 Business objectives
+
+- Serve reference data (CNPJ, CEP) with high fan-out and local reads.
+- Synchronize catalog/price/inventory to POS terminals.
+- Feed reporting replicas without overloading production.
+- Create a foundation for data sharing between companies.
+
+### 3.3 MVP non-goals
+
+- Replace existing databases.
+- Be a distributed database with global transactions.
+- Implement 2PC/XA as the default mode.
+- Implement sharding/automatic rebalancing.
+- Implement generic multi-master.
+- Support arbitrary SQL writes on production databases.
+- Include Ridge or databases other than SQLite, MySQL and PostgreSQL.
+- Be an ORM.
+- Be a data lake or warehouse.
 
 ---
 
 ## 4. Personas
 
-### 4.1 Publisher / administrador de dados
+### 4.1 Publisher / data administrator
 
-Responsável por expor datasets, definir views públicas, permissões, feeds,
-retenção e limites. Quer publicar dados sem abrir o banco inteiro.
+Responsible for exposing datasets and defining public views, permissions, feeds,
+retention and limits. Wants to publish data without opening the entire database.
 
-### 4.2 Consumidor / aplicação
+### 4.2 Consumer / application
 
-Aplicação, ETL ou serviço que precisa de uma cópia local atualizada. Quer ler
-localmente, tolerar falhas de rede e não implementar sincronização do zero.
+Application, ETL or service that needs an up-to-date local copy. Wants to read
+locally, tolerate network failures and avoid implementing synchronization from
+scratch.
 
-### 4.3 Operador de PDV
+### 4.3 POS operator
 
-Precisa vender mesmo com internet instável. Consulta catálogo local; em
-contingência autorizada, registra a venda localmente e sincroniza depois.
+Needs to sell even with an unstable internet connection. Queries the local
+catalog; under authorized contingency, records the sale locally and synchronizes
+it later.
 
-### 4.4 Analista / relatórios
+### 4.4 Analyst / reporting
 
-Precisa de uma réplica atualizada do banco de produção sem consultar produção
-diretamente.
+Needs an up-to-date replica of the production database without querying
+production directly.
 
-### 4.5 Parceiro / empresa externa
+### 4.5 Partner / external company
 
-Consome datasets públicos ou autenticados de outra empresa, com contrato,
-licença e limites claros.
+Consumes public or authenticated datasets from another company, with a clear
+contract, license and limits.
 
 ---
 
-## 5. Conceitos e terminologia
+## 5. Concepts and terminology
 
-| Termo | Definição |
+| Term | Definition |
 |---|---|
-| **Dataset** | Unidade publicada: uma view/tabela com schema, chave, versão, acesso e política de sync |
-| **Provider** | Lado servidor que publica datasets a partir do banco de origem |
-| **Consumer** | Lado cliente que assina datasets e mantém réplica/cache local |
-| **Manifest** | Documento assinado que descreve datasets, schema, auth, feeds e limites |
-| **Snapshot** | Cópia completa de um dataset em um watermark |
-| **Feed** | Sequência incremental de mudanças a partir de um cursor |
-| **Watermark** | Marca de consistência (commit/versão) compartilhada entre snapshot e feed |
-| **Central-first** | Escrita no banco central antes de qualquer cache local |
-| **Offline-authorized** | Exceção autorizada para gravar localmente sob falha de rede |
-| **Reference DB** | Base de referência atualizada por um publisher e read-only para consumidores |
-| **Production DB** | Base central da empresa, fonte da verdade |
-| **Edge/POS** | Banco local com operações permitidas em contingência |
-| **Outbox** | Registro transacional de operações locais pendentes de envio |
-| **Grant offline** | Autorização assinada com tipos de operação, limites e validade |
+| **Dataset** | Published unit: a view/table with schema, key, version, access and sync policy |
+| **Provider** | Server side that publishes datasets from the source database |
+| **Consumer** | Client side that subscribes to datasets and maintains a local replica/cache |
+| **Manifest** | Signed document that describes datasets, schema, auth, feeds and limits |
+| **Snapshot** | Full copy of a dataset at a watermark |
+| **Feed** | Incremental sequence of changes starting from a cursor |
+| **Watermark** | Consistency mark (commit/version) shared between snapshot and feed |
+| **Central-first** | Write to the central database before any local cache |
+| **Offline-authorized** | Authorized exception to write locally during a network failure |
+| **Reference DB** | Reference database updated by a publisher and read-only for consumers |
+| **Production DB** | Company's central database, source of truth |
+| **Edge/POS** | Local database with operations permitted during contingency |
+| **Outbox** | Transactional record of local operations pending submission |
+| **Offline grant** | Signed authorization with operation types, limits and validity |
 
 ---
 
-## 6. Papéis dos dados e políticas de escrita
+## 6. Data roles and write policies
 
-### 6.1 Referência (reference)
+### 6.1 Reference (reference)
 
-- Fonte da verdade: publisher do dataset.
-- Consumidores externos: somente leitura.
-- Atualização: snapshot + feed.
-- Escrita de consumidor: proibida.
-- Exemplos: CNPJ, CEP, empresas, tabelas públicas.
+- Source of truth: the dataset publisher.
+- External consumers: read-only.
+- Update: snapshot + feed.
+- Consumer writes: prohibited.
+- Examples: CNPJ, CEP, companies, public tables.
 
-### 6.2 Produção/central (production)
+### 6.2 Production/central (production)
 
-- Fonte da verdade: banco central da empresa.
-- Escrita: via API de domínio central-first.
-- Consumidores: leitura via views, réplicas ou feeds.
-- SQL de escrita arbitrário: proibido.
-- Exemplos: vendas consolidadas, pedidos, cadastro, financeiro.
+- Source of truth: the company's central database.
+- Writes: via central-first domain API.
+- Consumers: read via views, replicas or feeds.
+- Arbitrary write SQL: prohibited.
+- Examples: consolidated sales, orders, registration, financial.
 
-### 6.3 Edge/PDV (edge)
+### 6.3 Edge/POS (edge)
 
-- Fonte da verdade: banco local para operações explicitamente permitidas.
-- Escrita normal: central-first.
-- Escrita local: apenas em contingência autorizada.
-- Sincronização: outbox at-least-once + idempotência no central.
-- Exemplos: venda em dinheiro, marcação de ponto, inspeção offline.
+- Source of truth: local database for explicitly permitted operations.
+- Normal writes: central-first.
+- Local writes: only during authorized contingency.
+- Synchronization: at-least-once outbox + idempotency at the central.
+- Examples: cash sales, time clock punches, offline inspection.
 
-### 6.4 Modos de commit
+### 6.4 Commit modes
 
-| Modo | Onde finaliza | Offline | Exemplo |
+| Mode | Finalizes at | Offline | Example |
 |---|---|---|---|
-| `central-first` | banco central | não | pedido, cadastro, pagamento |
-| `online-only` | central/externo | não | cartão, fiscal, cupom único |
-| `offline-authorized` | local, com grant | sim, com limites | venda em dinheiro, ponto |
-| `owner-final` | nó dono da chave | conforme dono | estoque por loja, ledger particionado |
-| `reservation` | central reserva, local confirma | não para reservar | estoque global, assento |
+| `central-first` | central database | no | order, registration, payment |
+| `online-only` | central/external | no | card, fiscal, single coupon |
+| `offline-authorized` | local, with grant | yes, within limits | cash sale, time clock |
+| `owner-final` | key owner node | per owner | per-store inventory, partitioned ledger |
+| `reservation` | central reserves, local confirms | no for reserving | global inventory, seat |
 | `reference` | publisher | n/a | CNPJ, CEP |
 
 ---
 
-## 7. Arquitetura do produto
+## 7. Product architecture
 
 ```text
                        ┌─────────────────────┐
                        │  Registry/Index     │
-                       │  (opcional no MVP)  │
+                       │  (optional in MVP)  │
                        └──────────┬──────────┘
-                                  │ manifesto
+                                  │ manifest
                                   ▼
 ┌──────────────┐        ┌─────────────────────┐        ┌──────────────────┐
-│ Banco de     │        │  DBMesh Provider    │        │ DBMesh Consumer  │
-│ origem       │◄──────►│  manifest/query/    │◄──────►│  subscribe/sync  │
+│ Source       │        │  DBMesh Provider    │        │ DBMesh Consumer  │
+│ database     │◄──────►│  manifest/query/    │◄──────►│  subscribe/sync  │
 │ PG/MySQL/    │        │  snapshot/feed/auth │        │  apply/outbox    │
 │ SQLite       │        └─────────────────────┘        └────────┬─────────┘
 └──────────────┘                                               │
                                                                ▼
                                                       ┌──────────────────┐
-                                                      │ Banco local      │
+                                                      │ Local DB          │
                                                       │ SQLite/MySQL/PG  │
                                                       └──────────────────┘
 ```
 
 ### 7.1 Provider
 
-Responsabilidades:
+Responsibilities:
 
-- conectar ao banco de origem com usuário read-only, quando possível;
-- expor datasets publicados;
-- gerar manifesto assinado;
-- autenticar e autorizar consumidores;
-- aplicar rate limit, timeout e limites de resposta;
-- servir snapshots e feeds;
-- receber operações de escrita de domínio (central-first);
-- receber outbox de contingência autorizada;
-- validar idempotência, sequência, grant e regras de negócio;
-- emitir métricas de lag, erros e uso.
+- connect to the source database with a read-only user, when possible;
+- expose published datasets;
+- generate a signed manifest;
+- authenticate and authorize consumers;
+- apply rate limits, timeouts and response limits;
+- serve snapshots and feeds;
+- receive domain write operations (central-first);
+- receive outbox from authorized contingency;
+- validate idempotency, sequence, grant and business rules;
+- emit lag, error and usage metrics.
 
 ### 7.2 Consumer
 
-Responsabilidades:
+Responsibilities:
 
-- resolver nome → endpoint + manifesto;
-- autenticar;
-- baixar snapshot e feed;
-- aplicar de forma idempotente no banco local;
-- manter cursor/watermark;
-- lidar com retries/backoff;
-- detectar feed expirado e refazer snapshot;
-- manter outbox local para contingência autorizada;
-- enviar operações centrais;
-- expor métricas e status;
-- opcionalmente, fornecer SQL local para a aplicação.
+- resolve name → endpoint + manifest;
+- authenticate;
+- download snapshot and feed;
+- apply idempotently to the local database;
+- maintain cursor/watermark;
+- handle retries/backoff;
+- detect an expired feed and redo the snapshot;
+- maintain a local outbox for authorized contingency;
+- send central operations;
+- expose metrics and status;
+- optionally, provide local SQL to the application.
 
-### 7.3 Registry/Index (pós-MVP)
+### 7.3 Registry/Index (post-MVP)
 
-- índice metadata-only de datasets públicos;
-- crawl de manifestos;
-- busca por nome, descrição, schema, tags;
+- metadata-only index of public datasets;
+- manifest crawling;
+- search by name, description, schema, tags;
 - ranking/trust;
-- nunca indexa dados privados.
+- never indexes private data.
 
-No MVP, descoberta pode ser por configuração + `.well-known/dbmesh.json` + DNS.
+In the MVP, discovery can be via configuration + `.well-known/dbmesh.json` + DNS.
 
 ---
 
-## 8. Requisitos funcionais
+## 8. Functional requirements
 
-### 8.1 Publicação e manifesto
+### 8.1 Publication and manifest
 
-- **FR-01**: o provider deve publicar um manifesto com datasets, schema, tipos,
-  chave primária, versão, acesso, feeds e limites.
-- **FR-02**: o manifesto deve ser assinado e verificável.
-- **FR-03**: o manifesto deve listar apenas datasets públicos/autenticados;
-  datasets privados não podem aparecer.
-- **FR-04**: o provider deve expor `/.well-known/dbmesh.json` ou endpoint equivalente.
-- **FR-05**: o schema deve usar tipos canônicos e mapeamento para SQLite/MySQL/PG.
+- **FR-01**: the provider must publish a manifest with datasets, schema, types,
+  primary key, version, access, feeds and limits.
+- **FR-02**: the manifest must be signed and verifiable.
+- **FR-03**: the manifest must list only public/authenticated datasets; private
+  datasets must not appear.
+- **FR-04**: the provider must expose `/.well-known/dbmesh.json` or an
+  equivalent endpoint.
+- **FR-05**: the schema must use canonical types and mapping to SQLite/MySQL/PG.
 
-### 8.2 Acesso
+### 8.2 Access
 
-- **FR-06**: datasets públicos devem permitir leitura anônima com rate limit.
-- **FR-07**: datasets autenticados devem aceitar OIDC/API key no MVP.
-- **FR-08**: dados privados não podem ser consultados nem descobertos.
-- **FR-09**: o provider deve aplicar row/column policies e filtros por tenant.
-- **FR-10**: erros e estatísticas não podem vazar dados privados.
+- **FR-06**: public datasets must allow anonymous reads with rate limiting.
+- **FR-07**: authenticated datasets must accept OIDC/API key in the MVP.
+- **FR-08**: private data must not be queried or discovered.
+- **FR-09**: the provider must enforce row/column policies and per-tenant
+  filters.
+- **FR-10**: errors and statistics must not leak private data.
 
-### 8.3 Consulta
+### 8.3 Query
 
-- **FR-11**: o provider deve oferecer consulta SQL read-only sobre views publicadas.
-- **FR-12**: consultas públicas devem ter limite de linhas, bytes e timeout.
-- **FR-13**: deve existir endpoint público restrito por view, sem SQL arbitrário.
-- **FR-14**: o provider deve rejeitar múltiplas statements em uma requisição.
-- **FR-15**: o provider deve negar DDL, comandos de sessão e funções perigosas.
-- **FR-16**: a resposta deve conter colunas, linhas, contagem e metadados de versão.
+- **FR-11**: the provider must offer read-only SQL queries over published views.
+- **FR-12**: public queries must have row, byte and timeout limits.
+- **FR-13**: there must be a public endpoint restricted per view, without
+  arbitrary SQL.
+- **FR-14**: the provider must reject multiple statements in a single request.
+- **FR-15**: the provider must deny DDL, session commands and dangerous
+  functions.
+- **FR-16**: the response must contain columns, rows, count and version
+  metadata.
 
-### 8.4 Sincronização
+### 8.4 Synchronization
 
-- **FR-17**: o consumer deve baixar snapshot em um watermark.
-- **FR-18**: o consumer deve continuar do feed a partir do watermark.
-- **FR-19**: a aplicação local deve ser idempotente.
-- **FR-20**: o feed deve suportar insert/update/delete (tombstone).
-- **FR-21**: o consumer deve persistir o cursor de forma durável.
-- **FR-22**: o consumer deve refazer snapshot se o feed expirar.
-- **FR-23**: o provider deve declarar retenção e política de compactação.
-- **FR-24**: o consumer deve verificar assinatura/checksum dos lotes.
+- **FR-17**: the consumer must download a snapshot at a watermark.
+- **FR-18**: the consumer must continue from the feed starting at the watermark.
+- **FR-19**: the local application must be idempotent.
+- **FR-20**: the feed must support insert/update/delete (tombstone).
+- **FR-21**: the consumer must persist the cursor durably.
+- **FR-22**: the consumer must redo the snapshot if the feed expires.
+- **FR-23**: the provider must declare retention and compaction policy.
+- **FR-24**: the consumer must verify the signature/checksum of batches.
 
-### 8.5 Escrita central-first
+### 8.5 Central-first writes
 
-- **FR-25**: o provider deve oferecer operações de domínio idempotentes.
-- **FR-26**: o cliente deve enviar `operation_id`/idempotency key.
-- **FR-27**: o central deve confirmar somente após commit durável.
-- **FR-28**: o cliente não pode considerar sucesso local antes do ack.
-- **FR-29**: operações `online-only` devem falhar ou ficar pendentes sem o central.
+- **FR-25**: the provider must offer idempotent domain operations.
+- **FR-26**: the client must send an `operation_id`/idempotency key.
+- **FR-27**: the central must confirm only after a durable commit.
+- **FR-28**: the client must not consider an operation locally successful before
+  the ack.
+- **FR-29**: `online-only` operations must fail or remain pending without the
+  central.
 
-### 8.6 Contingência offline autorizada
+### 8.6 Authorized offline contingency
 
-- **FR-30**: a contingência só pode ser ativada com grant offline válido.
-- **FR-31**: o grant deve limitar operações, quantidade, valor e tempo.
-- **FR-32**: a ativação e o encerramento da contingência devem ser auditados.
-- **FR-33**: venda/registro + outbox devem ser commitados na mesma transação local.
-- **FR-34**: o outbox deve ter retry com backoff, lease e dead-letter.
-- **FR-35**: o servidor deve deduplicar por idempotency key.
-- **FR-36**: operações rejeitadas devem ir para `needs_review`, sem apagar o local.
-- **FR-37**: o consumidor deve expor status `offline_pending`, `syncing`,
+- **FR-30**: contingency can only be activated with a valid offline grant.
+- **FR-31**: the grant must limit operations, quantity, value and time.
+- **FR-32**: activation and termination of contingency must be audited.
+- **FR-33**: sale/record + outbox must be committed in the same local
+  transaction.
+- **FR-34**: the outbox must have retries with backoff, lease and dead-letter.
+- **FR-35**: the server must deduplicate by idempotency key.
+- **FR-36**: rejected operations must go to `needs_review`, without deleting the
+  local record.
+- **FR-37**: the consumer must expose the statuses `offline_pending`, `syncing`,
   `confirmed`, `rejected`, `expired`.
-- **FR-38**: ao esgotar limites do grant, novas operações offline devem ser
-  bloqueadas ou exigir reconexão.
+- **FR-38**: once the grant limits are exhausted, new offline operations must be
+  blocked or require reconnection.
 
-### 8.7 Operação e observabilidade
+### 8.7 Operations and observability
 
-- **FR-39**: health/status do provider e do consumer.
-- **FR-40**: métricas de lag, cursor, linhas aplicadas, erros, retries e dead-letter.
-- **FR-41**: logs estruturados com request/operation IDs.
-- **FR-42**: comandos de status/verify/compact no consumer.
-- **FR-43**: alertas para outbox crescente, feed expirado e falha persistente.
-
----
-
-## 9. Requisitos não funcionais
-
-### 9.1 Compatibilidade
-
-- SQLite, MySQL e PostgreSQL como origem e destino.
-- Tipos canônicos: null, bool, int64, decimal, text, timestamp, json, bytea, uuid.
-- Schema evolution aditiva deve ser compatível; mudanças breaking exigem nova
-  versão do dataset.
-
-### 9.2 Desempenho (metas do MVP)
-
-- consulta pública pequena: p95 < 2 s;
-- manifesto/schema: p95 < 200 ms;
-- lag de sincronização: < 60 s em operação normal;
-- ack de operação central-first: p95 < 2 s em rede local;
-- snapshot inicial: throughput suficiente para 1M linhas em janela operacional;
-- overhead do provider sobre o banco de origem: baixo e mensurável.
-
-### 9.3 Confiabilidade
-
-- commit local durável antes de confirmar operação offline;
-- entrega at-least-once;
-- efeito exactly-once via idempotência;
-- retomada após crash sem perda de cursor/outbox;
-- feed expirado força novo snapshot;
-- falha do provider não corrompe réplica local.
-
-### 9.4 Segurança
-
-- TLS obrigatório fora de loopback;
-- credenciais de banco nunca expostas ao consumidor;
-- API keys/OIDC com escopo por dataset;
-- assinatura de manifesto e lotes;
-- proteção contra replay;
-- rate limit e limites de recursos;
-- auditoria de acesso e escrita;
-- LGPD/licença para dados de referência.
-
-### 9.5 Operação
-
-- provider como binário/sidecar, sem exigir mudança de engine;
-- consumer como CLI/daemon/biblioteca;
-- configuração declarativa;
-- logs/métricas;
-- upgrade compatível.
+- **FR-39**: provider and consumer health/status.
+- **FR-40**: metrics for lag, cursor, applied rows, errors, retries and
+  dead-letter.
+- **FR-41**: structured logs with request/operation IDs.
+- **FR-42**: status/verify/compact commands in the consumer.
+- **FR-43**: alerts for a growing outbox, expired feed and persistent failure.
 
 ---
 
-## 10. API e protocolo (MVP)
+## 9. Non-functional requirements
+
+### 9.1 Compatibility
+
+- SQLite, MySQL and PostgreSQL as source and destination.
+- Canonical types: null, bool, int64, decimal, text, timestamp, json, bytea, uuid.
+- Additive schema evolution must be compatible; breaking changes require a new
+  dataset version.
+
+### 9.2 Performance (MVP targets)
+
+- small public query: p95 < 2 s;
+- manifest/schema: p95 < 200 ms;
+- synchronization lag: < 60 s in normal operation;
+- central-first operation ack: p95 < 2 s on a local network;
+- initial snapshot: throughput sufficient for 1M rows within an operational
+  window;
+- provider overhead on the source database: low and measurable.
+
+### 9.3 Reliability
+
+- durable local commit before confirming an offline operation;
+- at-least-once delivery;
+- exactly-once effect via idempotency;
+- recovery after a crash without losing cursor/outbox;
+- an expired feed forces a new snapshot;
+- provider failure does not corrupt the local replica.
+
+### 9.4 Security
+
+- TLS required outside loopback;
+- database credentials never exposed to the consumer;
+- API keys/OIDC scoped per dataset;
+- manifest and batch signatures;
+- replay protection;
+- rate limiting and resource limits;
+- access and write auditing;
+- LGPD/license for reference data.
+
+### 9.5 Operations
+
+- provider as a binary/sidecar, without requiring engine changes;
+- consumer as a CLI/daemon/library;
+- declarative configuration;
+- logs/metrics;
+- compatible upgrades.
+
+---
+
+## 10. API and protocol (MVP)
 
 ### 10.1 Provider
 
@@ -395,7 +408,7 @@ dbmesh verify
 dbmesh compact
 ```
 
-### 10.3 Envelope de resposta
+### 10.3 Response envelope
 
 ```json
 {
@@ -418,9 +431,9 @@ dbmesh compact
 }
 ```
 
-### 10.4 Erros
+### 10.4 Errors
 
-Códigos estáveis:
+Stable codes:
 
 - `UNAUTHORIZED`
 - `PERMISSION_DENIED`
@@ -439,183 +452,183 @@ Códigos estáveis:
 
 ---
 
-## 11. Casos de uso do MVP
+## 11. MVP use cases
 
-### 11.1 Dados públicos de referência (CNPJ/CEP)
+### 11.1 Public reference data (CNPJ/CEP)
 
-- dataset `reference`;
-- leitura anônima;
+- `reference` dataset;
+- anonymous reads;
 - snapshot + feed;
-- consumidor mantém cache local;
-- sem escrita externa;
-- TTL e licença explícitos.
+- consumer keeps a local cache;
+- no external writes;
+- explicit TTL and license.
 
-### 11.2 Catálogo/preço no PDV
+### 11.2 Catalog/price at the POS
 
-- dataset `production`/`reference`;
-- leitura local;
-- feed de atualização;
-- preço com versão;
-- estoque por loja ou central, conforme política.
+- `production`/`reference` dataset;
+- local reads;
+- update feed;
+- versioned price;
+- inventory per store or central, according to policy.
 
-### 11.3 Venda em dinheiro no PDV
-
-- `offline-authorized`;
-- grant válido;
-- venda + outbox na mesma transação;
-- sincronização at-least-once;
-- idempotência no central;
-- UI marca contingência.
-
-### 11.4 Marcação de ponto
+### 11.3 Cash sale at the POS
 
 - `offline-authorized`;
-- registro append-only assinado;
-- sequência por dispositivo;
-- relógio local + recebido;
-- reconciliação tardia;
+- valid grant;
+- sale + outbox in the same transaction;
+- at-least-once synchronization;
+- idempotency at the central;
+- UI flags contingency.
+
+### 11.4 Time clock punches
+
+- `offline-authorized`;
+- signed append-only record;
+- per-device sequence;
+- local clock + received timestamp;
+- late reconciliation;
 - anti-replay.
 
-### 11.5 Relatórios
+### 11.5 Reporting
 
-- dataset `production`;
-- réplica PostgreSQL/MySQL;
+- `production` dataset;
+- PostgreSQL/MySQL replica;
 - snapshot + feed;
-- watermark consistente;
-- leitura sem carga em produção.
+- consistent watermark;
+- reads without load on production.
 
 ---
 
-## 12. Critérios de aceitação do MVP
+## 12. MVP acceptance criteria
 
-1. Um dataset público CNPJ pode ser publicado e consumido por SQLite/MySQL/PG.
-2. Um consumidor mantém snapshot + feed sem duplicar linhas.
-3. Um feed expirado força novo snapshot automaticamente.
-4. Um dataset autenticado rejeita acesso anônimo.
-5. Um dataset privado não aparece no manifesto nem na API.
-6. Uma venda central-first só é confirmada após commit central.
-7. Uma venda offline autorizada sobrevive a crash local e sincroniza depois.
-8. Um reenvio de venda não duplica no central.
-9. Um grant expirado/esgotado bloqueia novas operações offline.
-10. O consumidor reporta lag, cursor, erros e status.
-11. O provider e o consumer continuam funcionando após restart.
-12. O schema evolution aditivo não quebra consumidores existentes.
+1. A public CNPJ dataset can be published and consumed by SQLite/MySQL/PG.
+2. A consumer maintains snapshot + feed without duplicating rows.
+3. An expired feed automatically forces a new snapshot.
+4. An authenticated dataset rejects anonymous access.
+5. A private dataset appears neither in the manifest nor in the API.
+6. A central-first sale is only confirmed after the central commit.
+7. An authorized offline sale survives a local crash and synchronizes later.
+8. Resending a sale does not duplicate it at the central.
+9. An expired/exhausted grant blocks new offline operations.
+10. The consumer reports lag, cursor, errors and status.
+11. The provider and consumer keep working after a restart.
+12. Additive schema evolution does not break existing consumers.
 
 ---
 
-## 13. Métricas de produto
+## 13. Product metrics
 
-- número de datasets publicados;
-- número de consumidores ativos;
-- volume sincronizado;
+- number of published datasets;
+- number of active consumers;
+- synchronized volume;
 - lag p50/p95;
-- taxa de sucesso de sync;
-- taxa de duplicatas deduplicadas;
-- operações offline por período;
-- tempo de reconciliação;
-- erros por código;
-- outbox pendente;
-- tempo de snapshot inicial;
-- satisfação de usuários/pilotos.
+- sync success rate;
+- rate of duplicates deduplicated;
+- offline operations per period;
+- reconciliation time;
+- errors by code;
+- pending outbox;
+- initial snapshot time;
+- user/pilot satisfaction.
 
 ---
 
-## 14. Riscos e mitigações
+## 14. Risks and mitigations
 
-| Risco | Mitigação |
+| Risk | Mitigation |
 |---|---|
-| Dialeto SQL divergente | subconjunto canônico + capability negotiation |
-| CDC complexo por banco | MVP com polling/versão; CDC nativo depois |
-| Schema drift | versão de dataset + schema manifest + compatibilidade |
-| Vazamento de dados privados | views, RLS, allowlist, auditoria, testes de segurança |
-| Perda de venda offline | transação local + outbox + fsync + retry |
-| Duplicação no central | idempotency keys + unique constraint |
-| Outbox crescendo | limites, alertas, backpressure |
-| Relógio do dispositivo errado | sequência + received_at + janela de tempo |
-| Feed expirado | snapshot automático |
-| Conflito de estoque | estoque por loja ou reservation central |
-| Dados públicos com licença restrita | metadados de licença/proveniência |
-| Operação do provider | sidecar simples, health, métricas, limites |
+| Divergent SQL dialect | canonical subset + capability negotiation |
+| Complex per-database CDC | MVP with polling/versioning; native CDC later |
+| Schema drift | dataset version + schema manifest + compatibility |
+| Private data leakage | views, RLS, allowlist, auditing, security tests |
+| Loss of offline sale | local transaction + outbox + fsync + retry |
+| Duplication at the central | idempotency keys + unique constraint |
+| Growing outbox | limits, alerts, backpressure |
+| Wrong device clock | sequence + received_at + time window |
+| Expired feed | automatic snapshot |
+| Inventory conflict | per-store inventory or central reservation |
+| Public data with restricted license | license/provenance metadata |
+| Provider operation | simple sidecar, health, metrics, limits |
 
 ---
 
-## 15. Fases
+## 15. Phases
 
-### Fase 0 — Especificação
+### Phase 0 — Specification
 
-- manifesto;
-- tipos canônicos;
-- semântica de snapshot/feed;
-- outbox/idempotência;
-- ameaças e auth.
+- manifest;
+- canonical types;
+- snapshot/feed semantics;
+- outbox/idempotency;
+- threats and auth.
 
-### Fase 1 — Provider read-only + consumer
+### Phase 1 — Read-only provider + consumer
 
 - PostgreSQL, MySQL, SQLite;
-- datasets públicos/autenticados;
+- public/authenticated datasets;
 - snapshot + feed;
 - consumer SQLite/MySQL/PG;
 - CLI/daemon.
 
-### Fase 2 — Central-first writes
+### Phase 2 — Central-first writes
 
-- operações de domínio;
-- idempotência;
-- estados pendentes;
-- rate limit/auth.
+- domain operations;
+- idempotency;
+- pending states;
+- rate limiting/auth.
 
-### Fase 3 — Contingência offline autorizada
+### Phase 3 — Authorized offline contingency
 
-- grant offline;
-- outbox local;
+- offline grant;
+- local outbox;
 - retries/dead-letter;
-- reconciliação;
-- casos PDV/ponto.
+- reconciliation;
+- POS/time clock cases.
 
-### Fase 4 — Registry/index
+### Phase 4 — Registry/index
 
-- crawl de manifestos;
-- busca;
+- manifest crawling;
+- search;
 - trust/ranking;
-- datasets públicos.
+- public datasets.
 
-### Fase 5 — Expansão
+### Phase 5 — Expansion
 
-- CDC nativo;
-- mais bancos;
+- native CDC;
+- more databases;
 - query federation;
-- replicação bidirecional específica;
+- targeted bidirectional replication;
 - edge placement.
 
 ---
 
-## 16. Questões abertas
+## 16. Open questions
 
-1. Auth do MVP: API key, OIDC ou ambos?
-2. Formato canônico de schema: JSON próprio ou padrão existente?
-3. Snapshot: full table, página, ou Arrow/Parquet?
-4. Feed: polling por `updated_at` ou CDC nativo no MVP?
-5. Como representar deletes sem soft delete?
-6. Qual o limite de retenção/feed no MVP?
-7. Qual o primeiro piloto: CNPJ/CEP, PDV ou relatórios?
-8. Qual o formato de grant offline e quem assina?
-9. Como validar relógio de dispositivo?
-10. Qual a política de licença para datasets públicos?
-11. Registry centralizado ou descoberta via DNS/manifestos?
-12. Qual o modelo de cobrança/limites?
+1. MVP auth: API key, OIDC or both?
+2. Canonical schema format: custom JSON or an existing standard?
+3. Snapshot: full table, paged, or Arrow/Parquet?
+4. Feed: polling by `updated_at` or native CDC in the MVP?
+5. How to represent deletes without soft delete?
+6. What is the retention/feed limit in the MVP?
+7. What is the first pilot: CNPJ/CEP, POS or reporting?
+8. What is the offline grant format and who signs it?
+9. How to validate the device clock?
+10. What is the license policy for public datasets?
+11. Centralized registry or discovery via DNS/manifests?
+12. What is the billing/limits model?
 
 ---
 
-## 17. Definição de pronto
+## 17. Definition of done
 
-O MVP está pronto quando:
+The MVP is done when:
 
-- um producer publica um dataset real;
-- um consumer mantém réplica local atualizada;
-- um dataset público e um autenticado funcionam;
-- um cenário de relatório é sincronizado sem carga em produção;
-- um cenário de PDV central-first funciona;
-- um cenário de contingência offline autorizada funciona com crash/retry;
-- não há duplicação de vendas;
-- o operador consegue ver lag, erros e status;
-- a documentação cobre setup, auth, schema, sync e recuperação.
+- a producer publishes a real dataset;
+- a consumer keeps an updated local replica;
+- one public and one authenticated dataset work;
+- a reporting scenario is synchronized without load on production;
+- a central-first POS scenario works;
+- an authorized offline contingency scenario works with crash/retry;
+- there is no duplication of sales;
+- the operator can see lag, errors and status;
+- the documentation covers setup, auth, schema, sync and recovery.

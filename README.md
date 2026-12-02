@@ -1,40 +1,41 @@
 # DBMesh
 
-DBMesh é uma **malha federada de datasets SQL**: um provider publica um dataset
-(tabela ou view) por HTTP, consumers sincronizam esse dataset para um banco
-local e o registry descobre e consulta providers. O caminho normal de escrita é
-**central-first**; escrita local offline só existe com um grant assinado e
-limites explícitos.
+DBMesh is a **federated mesh of SQL datasets**: a provider publishes a dataset
+(table or view) over HTTP, consumers sync that dataset into a local database,
+and a registry discovers and queries providers. The normal write path is
+**central-first**; local offline writes require a signed grant with explicit
+limits.
 
-DBMesh **não é** um banco de dados, um ORM ou um proxy SQL genérico. Ele expõe
-datasets publicados com schema e operações declaradas.
+DBMesh is **not** a database, an ORM or a generic SQL proxy. It exposes
+published datasets with a declared schema and declared operations.
 
-- **Estado:** alpha executável (`0.1.x`), com E2E em SQLite, PostgreSQL, MySQL e
-  MariaDB.
-- **Linguagem:** [Seed](https://github.com/aerunti/seed-lang).
-- **Bibliotecas:** [seed-libs](https://github.com/aerunti/seed-libs).
+- **Status:** executable alpha (`0.1.x`), with E2E coverage on SQLite,
+  PostgreSQL, MySQL and MariaDB.
+- **Language:** [Seed](https://github.com/aerunti/seed-lang).
+- **Libraries:** [seed-libs](https://github.com/aerunti/seed-libs).
 
-## O que já funciona
+## What works today
 
-| Área | Implementação |
+| Area | Implementation |
 |---|---|
 | Sources | SQLite, PostgreSQL, MySQL, MariaDB |
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
-| Transporte | HTTP/1.1, snapshot chunked >10 MiB, HTTPS/mTLS no terminador |
-| Autenticação | Bearer token / `X-DBMesh-Key`; `access=public` permite leitura anônima com rate limit |
-| Leitura | manifesto assinado, schema, snapshot paginado, change feed CDC, query read-only |
-| CDC | change log + triggers por tabela publicada nos quatro sources |
-| Datasets | `items` e datasets genéricos com escrita central-first e CDC (`catalog`, ...) |
-| Escrita | `POST /v1/operations` central-first, idempotente, `expected_version` |
-| Offline | grants HMAC-SHA256 ou Ed25519, allowlist, validade, `max_events` |
-| Manifesto | assinatura HMAC-SHA256/Ed25519 e verificação no consumer |
-| Outbox | lease, retry com backoff, dead-letter, assinatura por evento |
-| Registry | crawl de manifestos, busca, `trust`/`rank`, `min_trust` |
-| Federation | query entre providers, pushdown por alias, inner/left join, `count`/`sum`, `group_by` |
-| Schema | `schema_version`, endpoint de schema, add/rename/drop propagados |
-| Operação | rate limit, CORS, `/ready`, `/metrics`, daemon contínuo, edge placement |
+| Transport | HTTP/1.1, chunked snapshot >10 MiB, HTTPS/mTLS at the terminator |
+| Authentication | Bearer token / `X-DBMesh-Key`; `access=public` allows anonymous reads under rate limit |
+| Reading | signed manifest, schema, paginated snapshot, CDC change feed, read-only query |
+| CDC | change log + triggers per published table on all four sources |
+| Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
+| Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
+| Offline | HMAC-SHA256 or Ed25519 grants, allowlist, validity, `max_events` |
+| Outbox | lease, backoff retry, dead-letter, per-event signature |
+| Manifest | HMAC-SHA256/Ed25519 signature and consumer verification |
+| Batches | SHA-256 checksum on snapshot/change batches, verified by the consumer |
+| Registry | manifest crawl, search, `trust`/`rank`, `min_trust` |
+| Federation | cross-provider query, alias pushdown, inner/left join, `count`/`sum`, `group_by` |
+| Schema | `schema_version`, schema endpoint, add/rename/drop propagated |
+| Operations | rate limit, CORS, `/ready`, `/metrics`, continuous daemon, edge placement |
 
-## Arquitetura
+## Architecture
 
 ```text
         +-------------------+          +-------------------+
@@ -52,26 +53,26 @@ datasets publicados com schema e operações declaradas.
         +-------------------+          +-------------------+
 ```
 
-- **Provider** lê o banco de origem e publica o dataset.
-- **Consumer** mantém um sink local e um outbox transacional.
-- **Registry** guarda apenas metadados de manifesto, nunca linhas.
-- **Edge** é um consumer terminal que serve o espelho local somente leitura.
+- **Provider** reads the source database and publishes the dataset.
+- **Consumer** keeps a local sink and a transactional outbox.
+- **Registry** stores manifest metadata only, never rows.
+- **Edge** is a terminal consumer that serves the local mirror read-only.
 
-## Requisitos
+## Requirements
 
-- Compilador Seed **0.1.5-alpha ou posterior** (inclui `clock_epoch_ms` e
+- Seed compiler **0.1.5-alpha or newer** (includes `clock_epoch_ms` and
   `sleep_ms`).
-- Checkout de `seed-libs` como diretório irmão de `dbmesh` (os imports usam
+- A `seed-libs` checkout as a sibling directory of `dbmesh` (imports use
   `../../libs`).
-- Bibliotecas de cliente dos bancos usados: SQLite, PostgreSQL (`libpq`) e/ou
+- Client libraries for the databases in use: SQLite, PostgreSQL (`libpq`) and/or
   MySQL/MariaDB (`libmysqlclient`/`libmariadb`).
-- OpenSSL 3 apenas para o proxy mTLS (`src/tls_proxy.sd`).
+- OpenSSL 3 only for the mTLS proxy (`src/tls_proxy.sd`).
 
-Detalhes por sistema em [INSTALL.md](INSTALL.md).
+Per-system details are in [INSTALL.md](INSTALL.md).
 
-## Início rápido
+## Quick start
 
-Layout de trabalho:
+Workspace layout:
 
 ```text
 workspace/
@@ -79,7 +80,7 @@ workspace/
   libs/        # seed-libs
 ```
 
-Build e primeiro sync com SQLite:
+Build and run the first SQLite sync:
 
 ```sh
 cd dbmesh
@@ -96,54 +97,54 @@ EOF
 ./out/dbmesh serve /tmp/provider.conf
 ```
 
-Em outro terminal:
+In another terminal:
 
 ```sh
 ./out/dbmesh sync 18585 /tmp/sink.db secret
 ./out/dbmesh dump /tmp/sink.db
 ```
 
-Saída esperada:
+Expected output:
 
 ```text
 1|alpha|10.00|1
 2|beta|20.00|2
 ```
 
-Consulte direto no provider:
+Query the provider directly:
 
 ```sh
 curl -H 'Authorization: Bearer secret' \
   http://127.0.0.1:18585/v1/datasets/items/snapshot?page=1&limit=10
 ```
 
-Mais exemplos (consumer contínuo, edge, registry, federation, grants, mTLS) em
-[USAGE.md](USAGE.md).
+More examples (continuous consumer, edge, registry, federation, grants, mTLS)
+are in [USAGE.md](USAGE.md).
 
-## Comandos principais
+## Main commands
 
 ```text
 serve CONFIG            provider/edge HTTP server
-sync PORT SINK TOKEN    sync único
-sync-config CONFIG      sync via arquivo de configuração
-sync-daemon CONFIG      sync contínuo
-dump-config CONFIG      dump do sink
-seed DB                 cria o dataset de exemplo
-operate PORT TOKEN BODY operação central-first
-grant-issue ...         emite grant offline
-outbox-post ...         envia lote ao provider
-outbox-flush ...        drena o outbox local
-registry-serve CONFIG   registry HTTP
-registry-crawl CONFIG   crawl de manifestos
+sync PORT SINK TOKEN    one-shot sync
+sync-config CONFIG      sync from a config file
+sync-daemon CONFIG      continuous sync
+dump-config CONFIG      dump the sink
+seed DB                 create the sample dataset
+operate PORT TOKEN BODY central-first operation
+grant-issue ...         issue an offline grant
+outbox-post ...         send a batch to the provider
+outbox-flush ...        drain the local outbox
+registry-serve CONFIG   registry HTTP server
+registry-crawl CONFIG   manifest crawl
 ```
 
-Referência completa em [USAGE.md](USAGE.md).
+Full reference in [USAGE.md](USAGE.md).
 
 ## Endpoints
 
 Provider/edge:
 
-| Método | Rota |
+| Method | Route |
 |---|---|
 | GET | `/.well-known/dbmesh.json` |
 | GET | `/v1/health` |
@@ -160,7 +161,7 @@ Provider/edge:
 
 Registry:
 
-| Método | Rota |
+| Method | Route |
 |---|---|
 | GET | `/v1/registry/health` |
 | GET | `/v1/registry/ready` |
@@ -170,91 +171,97 @@ Registry:
 | POST | `/v1/registry/query` |
 | POST | `/v1/registry/crawl` |
 
-## Testes
+## Tests
 
-Cada funcionalidade tem um E2E próprio em `tests/`. Os principais:
+Each feature has its own E2E suite under `tests/`. The main ones:
 
 ```sh
-bash tests/e2e.sh /caminho/seedc
-bash tests/stream-e2e.sh /caminho/seedc
-bash tests/cdc-e2e.sh sqlite /caminho/seedc
-bash tests/cdc-e2e.sh postgres /caminho/seedc
-bash tests/cdc-e2e.sh mysql /caminho/seedc
-bash tests/generic-dataset-e2e.sh /caminho/seedc
-bash tests/generic-cdc-e2e.sh sqlite /caminho/seedc
-bash tests/generic-cdc-e2e.sh postgres /caminho/seedc
-bash tests/generic-cdc-e2e.sh mysql /caminho/seedc
-bash tests/generic-write-e2e.sh sqlite /caminho/seedc
-bash tests/generic-write-e2e.sh postgres /caminho/seedc
-bash tests/generic-write-e2e.sh mysql /caminho/seedc
-bash tests/manifest-signature-e2e.sh sqlite /caminho/seedc
-bash tests/manifest-signature-e2e.sh postgres /caminho/seedc
-bash tests/manifest-signature-e2e.sh mysql /caminho/seedc
-bash tests/public-read-e2e.sh sqlite /caminho/seedc
-bash tests/public-read-e2e.sh postgres /caminho/seedc
-bash tests/public-read-e2e.sh mysql /caminho/seedc
-bash tests/mariadb-e2e.sh /caminho/seedc
-bash tests/outbox-lease-e2e.sh sqlite /caminho/seedc
-bash tests/registry-e2e.sh /caminho/seedc
-bash tests/query-federation-e2e.sh /caminho/seedc
-bash tests/federation-join-e2e.sh /caminho/seedc
-bash tests/schema-evolution-e2e.sh /caminho/seedc
-bash tests/mtls-e2e.sh /caminho/seedc
-bash tests/observability-e2e.sh /caminho/seedc
-bash tests/rate-limit-cors-e2e.sh /caminho/seedc
-bash tests/daemon-e2e.sh /caminho/seedc
-bash tests/edge-placement-e2e.sh /caminho/seedc
-bash tests/ed25519-e2e.sh /caminho/seedc
+bash tests/e2e.sh /path/to/seedc
+bash tests/stream-e2e.sh /path/to/seedc
+bash tests/cdc-e2e.sh sqlite /path/to/seedc
+bash tests/cdc-e2e.sh postgres /path/to/seedc
+bash tests/cdc-e2e.sh mysql /path/to/seedc
+bash tests/generic-dataset-e2e.sh /path/to/seedc
+bash tests/generic-cdc-e2e.sh sqlite /path/to/seedc
+bash tests/generic-cdc-e2e.sh postgres /path/to/seedc
+bash tests/generic-cdc-e2e.sh mysql /path/to/seedc
+bash tests/generic-write-e2e.sh sqlite /path/to/seedc
+bash tests/generic-write-e2e.sh postgres /path/to/seedc
+bash tests/generic-write-e2e.sh mysql /path/to/seedc
+bash tests/manifest-signature-e2e.sh sqlite /path/to/seedc
+bash tests/manifest-signature-e2e.sh postgres /path/to/seedc
+bash tests/manifest-signature-e2e.sh mysql /path/to/seedc
+bash tests/public-read-e2e.sh sqlite /path/to/seedc
+bash tests/public-read-e2e.sh postgres /path/to/seedc
+bash tests/public-read-e2e.sh mysql /path/to/seedc
+bash tests/checksum-e2e.sh sqlite /path/to/seedc
+bash tests/checksum-e2e.sh postgres /path/to/seedc
+bash tests/checksum-e2e.sh mysql /path/to/seedc
+bash tests/mariadb-e2e.sh /path/to/seedc
+bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
+bash tests/registry-e2e.sh /path/to/seedc
+bash tests/query-federation-e2e.sh /path/to/seedc
+bash tests/federation-join-e2e.sh /path/to/seedc
+bash tests/schema-evolution-e2e.sh /path/to/seedc
+bash tests/mtls-e2e.sh /path/to/seedc
+bash tests/observability-e2e.sh /path/to/seedc
+bash tests/rate-limit-cors-e2e.sh /path/to/seedc
+bash tests/daemon-e2e.sh /path/to/seedc
+bash tests/edge-placement-e2e.sh /path/to/seedc
+bash tests/ed25519-e2e.sh /path/to/seedc
 ```
 
 Windows:
 
 ```powershell
-pwsh -File tests/e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/public-read-e2e.ps1 -Seedc C:\caminho\seedc.exe
-pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\caminho\seedc.exe
+pwsh -File tests/e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/cdc-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/public-read-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/checksum-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 
-Os testes de PostgreSQL/MySQL/MariaDB esperam servidores locais e criam/derrubam
-tabelas; veja [INSTALL.md](INSTALL.md).
+PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
+[INSTALL.md](INSTALL.md).
 
-## Limitações conhecidas
+## Known limitations
 
-- O dataset `items` tem handlers `item.create/update/delete`; handlers de
-  domínio arbitrários ainda não existem.
-- Datasets genéricos são read-only por padrão; para aceitar escrita usam
-  `write_mode=central-first` e colunas `id` (int64) e `version` (int64), com o
-  payload levando as demais colunas.
-- O snapshot é construído em memória antes do streaming; há limite por rota.
-- mTLS é terminado por um processo separado (`dbmesh-tls-proxy`), não pelo
-  binário principal.
-- Escrita offline exige `grant` assinado e assinatura por evento quando
+- The `items` dataset has `item.create/update/delete`; generic datasets use
+  `<dataset>.create/update/delete`. Other domain handlers do not exist.
+- Writable generic datasets require `write_mode=central-first` and `id` (int64)
+  and `version` (int64) columns; the payload carries the remaining columns.
+- Generic datasets are read-only unless `write_mode=central-first` is set.
+- The snapshot is built in memory before streaming; there is a per-route limit.
+- mTLS is terminated by a separate process (`dbmesh-tls-proxy`), not by the main
+  binary.
+- Offline writes require a signed grant and per-event signatures when
   `require_event_signature=1`.
-- O provider assina o manifesto quando tem chave configurada; o consumer
-  verifica se também tiver chave e pode exigir assinatura com
+- The provider signs the manifest when a key is configured; the consumer
+  verifies it if it has the key and can require signatures with
   `require_manifest_signature=1`.
-- `access=public` libera apenas leitura anônima (manifesto, discovery, schema,
-  snapshot, changes e query); escrita, grants, outbox e métricas continuam
-  exigindo token. OIDC e row/column policies ainda não existem.
-- Cursors antigos (baseados em `version`) são migrados com um novo snapshot
-  quando ficam à frente da sequência do change log.
-- Federation é read-only e não faz sharding/rebalanceamento.
+- Snapshot/change batches carry a SHA-256 checksum; the consumer verifies it
+  when present and can require it with `require_batch_checksum=1`.
+- `access=public` only opens anonymous reads (manifest, discovery, schema,
+  snapshot, changes, query); writes, grants, outbox and metrics still require a
+  token. OIDC and row/column policies do not exist yet.
+- Old cursors (based on `version`) are migrated with a fresh snapshot when they
+  are ahead of the change-log sequence.
+- Federation is read-only and does no sharding/rebalancing.
 
-## Documentação
+## Documentation
 
-- [INSTALL.md](INSTALL.md) — instalação, dependências e build por plataforma
-- [USAGE.md](USAGE.md) — configuração, CLI, API e cenários
-- [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) — especificação técnica
-- [PRD.md](PRD.md) — requisitos de produto
-- [HTTP_STACK_PREREQUISITES.md](HTTP_STACK_PREREQUISITES.md) — stack HTTP(S)
-- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) — estado e evidências
-- [SCOPE_V0_1.md](SCOPE_V0_1.md) — escopo explícito da versão 0.1
+- [INSTALL.md](INSTALL.md) — installation, dependencies and per-platform build
+- [USAGE.md](USAGE.md) — configuration, CLI, API and scenarios
+- [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) — technical specification
+- [PRD.md](PRD.md) — product requirements
+- [HTTP_STACK_PREREQUISITES.md](HTTP_STACK_PREREQUISITES.md) — HTTP(S) stack
+- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) — status and evidence
+- [SCOPE_V0_1.md](SCOPE_V0_1.md) — explicit 0.1 scope
 - [CHANGELOG.md](CHANGELOG.md)
 
-## Licença
+## License
 
-MIT — veja [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

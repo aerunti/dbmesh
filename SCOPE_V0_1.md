@@ -1,37 +1,38 @@
-# Escopo da versão 0.1
+# Version 0.1 scope
 
-Este documento fixa o que a versão **0.1.x** entrega em relação a
-[TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) e [PRD.md](PRD.md), e o que fica
-explicitamente fora do escopo.
+This document fixes what the **0.1.x** line delivers against
+[TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) and [PRD.md](PRD.md), and what is
+explicitly out of scope.
 
-## Entregue
+## Delivered
 
-| Área da especificação | Estado |
+| Specification area | State |
 |---|---|
-| Provider de leitura (SQLite/PostgreSQL/MySQL/MariaDB) | entregue |
-| Consumer/sink (SQLite/PostgreSQL/MySQL/MariaDB) | entregue |
-| Manifesto assinado (HMAC-SHA256/Ed25519), auth Bearer, snapshot paginado | entregue |
-| Discovery público em `/.well-known/dbmesh.json` | entregue |
-| `access=public` com leitura anônima sob rate limit | entregue |
-| Snapshot chunked acima de 10 MiB, limite por rota | entregue |
-| Change feed CDC com triggers nativos | entregue por tabela publicada (`items` e datasets genéricos) |
-| Operations central-first, idempotência e `expected_version` | entregue para `items` e datasets genéricos (`<dataset>.create/update/delete`) |
-| Grants offline HMAC-SHA256/Ed25519, allowlist, validade e limite | entregue para `items` e datasets genéricos |
-| Outbox com lease, retry, backoff e dead-letter | entregue |
-| Assinatura por evento | entregue |
-| Registry/index metadata-only, busca, `trust`/`rank`/`min_trust` | entregue |
-| Federation read-only, pushdown, inner/left join, `count`/`sum`, `group_by` | entregue entre dois datasets |
-| Schema evolution (`schema_version`, add/rename/drop) | entregue para `items` |
-| mTLS via terminador | entregue em Linux/macOS |
-| Rate limit, CORS, `/ready`, `/metrics` | entregue |
-| Daemon contínuo e edge placement | entregue |
-| `sleep_ms` portátil no compilador | entregue em 0.1.5-alpha |
-| Publicação de datasets genéricos (read-only e central-first) | entregue (0.1.x) |
+| Read provider (SQLite/PostgreSQL/MySQL/MariaDB) | delivered |
+| Consumer/sink (SQLite/PostgreSQL/MySQL/MariaDB) | delivered |
+| Signed manifest (HMAC-SHA256/Ed25519), Bearer auth, paginated snapshot | delivered |
+| Public discovery at `/.well-known/dbmesh.json` | delivered |
+| `access=public` with anonymous reads under rate limit | delivered |
+| Chunked snapshot above 10 MiB, per-route limit | delivered |
+| SHA-256 checksum on snapshot/change batches, consumer verification | delivered |
+| CDC change feed with native triggers | delivered per published table (`items` and generic datasets) |
+| Central-first operations, idempotency and `expected_version` | delivered for `items` and generic datasets (`<dataset>.create/update/delete`) |
+| HMAC-SHA256/Ed25519 offline grants, allowlist, validity and limit | delivered for `items` and generic datasets |
+| Outbox with lease, retry, backoff and dead-letter | delivered |
+| Per-event signature | delivered |
+| Metadata-only registry/index, search, `trust`/`rank`/`min_trust` | delivered |
+| Read-only federation, pushdown, inner/left join, `count`/`sum`, `group_by` | delivered across two datasets |
+| Schema evolution (`schema_version`, add/rename/drop) | delivered for `items` |
+| mTLS through a terminator | delivered on Linux/macOS |
+| Rate limit, CORS, `/ready`, `/metrics` | delivered |
+| Continuous daemon and edge placement | delivered |
+| Portable `sleep_ms` in the compiler | delivered in 0.1.5-alpha |
+| Generic dataset publication (read-only and central-first) | delivered (0.1.x) |
 
-### Datasets genéricos (0.1.x)
+### Generic datasets (0.1.x)
 
-O provider pode publicar uma tabela/view configurada, com nome, colunas,
-`role`, `access`, `write_mode` e `primary_key` próprios:
+The provider can publish a configured table/view with its own name, columns,
+`role`, `access`, `write_mode` and `primary_key`:
 
 ```ini
 dataset=catalog
@@ -46,19 +47,19 @@ column=price|text
 column=version|int64
 ```
 
-Rotas: `/v1/datasets/catalog/schema`, `/snapshot`, `/changes`, `/v1/query`,
-manifesto e registry/federation. Cada tabela publicada ganha
-`<tabela>_change_log` e triggers `<tabela>_cdc_*`; o feed é `poll` e o consumer
-aplica mudanças incrementalmente.
+Routes: `/v1/datasets/catalog/schema`, `/snapshot`, `/changes`, `/v1/query`,
+manifest, registry and federation. Each published table gets
+`<table>_change_log` and `<table>_cdc_*` triggers; the feed is `poll` and the
+consumer applies changes incrementally.
 
-Um dataset genérico também pode ser gravável:
+A generic dataset can also be writable:
 
 ```ini
 dataset=catalog
 table=catalog
 role=production
 write_mode=central-first
-grant_secret=segredo-hmac
+grant_secret=hmac-secret
 column=id|int64
 column=sku|text
 column=name|text
@@ -66,37 +67,39 @@ column=price|text
 column=version|int64
 ```
 
-- operações `<dataset>.create`, `<dataset>.update` e `<dataset>.delete` em
-  `POST /v1/operations`, idempotentes, com `expected_version` opcional;
-- o payload carrega todas as colunas publicadas exceto `version`; o servidor
-  atribui a próxima versão;
-- grants offline e ingestão de outbox funcionam com `allowed_operations` do
-  dataset;
-- a tabela precisa publicar colunas `id` (int64) e `version` (int64);
-- sem `write_mode`, um dataset genérico continua read-only.
+- operations `<dataset>.create`, `<dataset>.update` and `<dataset>.delete` in
+  `POST /v1/operations`, idempotent, with optional `expected_version`;
+- the payload carries every published column except `version`; the server
+  assigns the next version;
+- offline grants and outbox ingestion work with the dataset's
+  `allowed_operations`;
+- the table must publish `id` (int64) and `version` (int64) columns;
+- without `write_mode`, a generic dataset stays read-only.
 
-## Fora do escopo da 0.1
+## Out of scope for 0.1
 
-- Handlers de domínio além de create/update/delete: `items` usa
-  `item.create/update/delete` e datasets genéricos usam `<dataset>.*`.
-- Sharding, rebalanceamento e 2PC global.
-- Bancos além de SQLite, PostgreSQL, MySQL e MariaDB.
-- Federation com mais de dois datasets em um join, subqueries ou SQL
-  arbitrário.
-- Snapshot sem materializar a página em memória.
-- OIDC e row/column policies por tenant/coluna.
+- Domain handlers beyond create/update/delete: `items` uses
+  `item.create/update/delete` and generic datasets use `<dataset>.*`.
+- OIDC and row/column policies per tenant/column.
+- Read-only SQL over published views (only the restricted `/v1/query` exists).
+- Grant value limits (FR-31), contingency activation/termination audit (FR-32),
+  local record+outbox transaction (FR-33), `needs_review` (FR-36) and the full
+  offline status set (FR-37).
+- Structured logs (FR-41), `status/verify/compact` (FR-42) and alerts (FR-43).
+- Sharding, rebalancing and global 2PC.
+- Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
+- Federation over more than two datasets in a join, subqueries or arbitrary SQL.
+- Snapshots that do not materialize the page in memory.
 
-## Critérios de aceite da 0.1
+## 0.1 acceptance criteria
 
-- `tests/e2e.sh`/`e2e.ps1` verdes em Linux, Windows e macOS arm64.
+- `tests/e2e.sh`/`e2e.ps1` green on Linux, Windows and macOS arm64.
 - `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
-  `manifest-signature-e2e.sh` e `public-read-e2e.sh` verdes em Linux
-  (SQLite/PostgreSQL/MySQL) e macOS; `generic-cdc-e2e.ps1`,
-  `generic-write-e2e.ps1`, `manifest-signature-e2e.ps1` e
-  `public-read-e2e.ps1` no Windows.
-- `tests/cdc-e2e.sh` verde em SQLite, PostgreSQL e MySQL.
-- `tests/mariadb-e2e.sh` verde.
-- Release `0.1.5-alpha` publicada com `clock_epoch_ms` e `sleep_ms`.
+  `manifest-signature-e2e.sh`, `public-read-e2e.sh` and `checksum-e2e.sh` green
+  on Linux (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on
+  Windows.
+- `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
+- `tests/mariadb-e2e.sh` green.
 
-Itens fora do escopo acima exigem uma decisão de produto e um novo documento de
-escopo antes de entrarem em uma release.
+Items outside the scope above require a product decision and a new scope
+document before entering a release.
