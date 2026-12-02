@@ -629,6 +629,7 @@ fn dbmesh_route_label(method: string, path: string) -> string {
   if path == "/v1/ready" || path == "/v1/registry/ready" { return "ready"; }
   if path == "/v1/metrics" || path == "/v1/registry/metrics" { return "metrics"; }
   if path == "/v1/manifest" { return "manifest"; }
+  if path == "/.well-known/dbmesh.json" { return "well_known"; }
   if text_starts_with(path, "/v1/datasets/") {
     let parts = text_split_all(path, "/");
     if len(parts) >= 5 { return get(ref parts, 4); }
@@ -3269,12 +3270,39 @@ fn dbmesh_authorized(headers: string, token: string) -> bool {
   return http_header_value(headers, "x-dbmesh-key") == token;
 }
 
+// Public datasets allow anonymous reads; writes and metrics stay authenticated.
+fn dbmesh_read_authorized(cfg: SourceConfig, headers: string,
+                          token: string) -> bool {
+  if cfg.access == "public" { return true; }
+  return dbmesh_authorized(headers, token);
+}
+
 fn dbmesh_dataset_route(path: string, dataset: string) -> string {
   let prefix = "/v1/datasets/" + dataset + "/";
   if text_starts_with(path, prefix) {
     return path[len(prefix)..len(path)];
   }
   return "";
+}
+
+fn dbmesh_discovery(cfg: SourceConfig) -> string {
+  let base = "/v1/datasets/" + cfg.dataset;
+  let auth_required = "true";
+  if cfg.access == "public" { auth_required = "false"; }
+  let out = "{\"schema\":\"dbmesh/discovery/v1\",\"name\":";
+  out = out + dbmesh_json_quote("localhost/" + cfg.dataset);
+  out = out + ",\"provider\":\"dbmesh\",\"auth\":{\"type\":\"bearer\",\"required\":" +
+        auth_required + "},\"manifest\":\"/v1/manifest\",\"datasets\":[";
+  out = out + "{\"name\":" + dbmesh_json_quote(cfg.dataset) +
+        ",\"role\":" + dbmesh_json_quote(cfg.role) +
+        ",\"access\":" + dbmesh_json_quote(cfg.access) +
+        ",\"write_mode\":" + dbmesh_json_quote(cfg.write_mode) +
+        ",\"schema_version\":" + str(cfg.schema_version) +
+        ",\"endpoints\":{\"schema\":" +
+        dbmesh_json_quote(base + "/schema") + ",\"snapshot\":" +
+        dbmesh_json_quote(base + "/snapshot") + ",\"changes\":" +
+        dbmesh_json_quote(base + "/changes") + ",\"query\":\"/v1/query\"}}]}";
+  return out;
 }
 
 // --------------------------------------------------------------- provider API
@@ -3330,6 +3358,8 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
       response = dbmesh_json_response(200, "OK",
                                       dbmesh_provider_metrics(cfg));
     }
+  } else if request.method == "GET" && path == "/.well-known/dbmesh.json" {
+    response = dbmesh_json_response(200, "OK", dbmesh_discovery(cfg));
   } else if request.method == "GET" && path == "/v1/manifest" {
     let role = cfg.role;
     let write_mode = cfg.write_mode;
@@ -3382,7 +3412,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     }
     response = dbmesh_json_response(200, "OK", manifest);
   } else if request.method == "GET" && dataset_route == "schema" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_json_response(200, "OK",
@@ -3393,7 +3423,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
           ",\"columns\":" + dbmesh_schema_columns_json(cfg) + "}");
     }
   } else if request.method == "GET" && dataset_route == "snapshot" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
       let snapshot_status = dbmesh_write_snapshot(ref socket, cfg, query,
@@ -3403,7 +3433,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
       return;
     }
   } else if request.method == "GET" && dataset_route == "changes" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_changes(cfg, query);
@@ -3416,7 +3446,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
           "{\"echo\":" + dbmesh_json_quote(request.body) + "}");
     }
   } else if request.method == "POST" && path == "/v1/query" {
-    if !dbmesh_authorized(request.headers, token) {
+    if !dbmesh_read_authorized(cfg, request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_query(cfg, request.body);

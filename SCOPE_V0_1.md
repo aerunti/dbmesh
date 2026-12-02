@@ -11,6 +11,8 @@ explicitamente fora do escopo.
 | Provider de leitura (SQLite/PostgreSQL/MySQL/MariaDB) | entregue |
 | Consumer/sink (SQLite/PostgreSQL/MySQL/MariaDB) | entregue |
 | Manifesto assinado (HMAC-SHA256/Ed25519), auth Bearer, snapshot paginado | entregue |
+| Discovery público em `/.well-known/dbmesh.json` | entregue |
+| `access=public` com leitura anônima sob rate limit | entregue |
 | Snapshot chunked acima de 10 MiB, limite por rota | entregue |
 | Change feed CDC com triggers nativos | entregue por tabela publicada (`items` e datasets genéricos) |
 | Operations central-first, idempotência e `expected_version` | entregue para `items` e datasets genéricos (`<dataset>.create/update/delete`) |
@@ -82,16 +84,16 @@ column=version|int64
 - Federation com mais de dois datasets em um join, subqueries ou SQL
   arbitrário.
 - Snapshot sem materializar a página em memória.
-- Publicação de datasets sem autenticação; `access=public` ainda não é uma
-  política aplicada.
+- OIDC e row/column policies por tenant/coluna.
 
 ## Critérios de aceite da 0.1
 
 - `tests/e2e.sh`/`e2e.ps1` verdes em Linux, Windows e macOS arm64.
-- `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`
-  e `manifest-signature-e2e.sh` verdes em Linux (SQLite/PostgreSQL/MySQL) e
-  macOS; `generic-cdc-e2e.ps1`, `generic-write-e2e.ps1` e
-  `manifest-signature-e2e.ps1` no Windows.
+- `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
+  `manifest-signature-e2e.sh` e `public-read-e2e.sh` verdes em Linux
+  (SQLite/PostgreSQL/MySQL) e macOS; `generic-cdc-e2e.ps1`,
+  `generic-write-e2e.ps1`, `manifest-signature-e2e.ps1` e
+  `public-read-e2e.ps1` no Windows.
 - `tests/cdc-e2e.sh` verde em SQLite, PostgreSQL e MySQL.
 - `tests/mariadb-e2e.sh` verde.
 - Release `0.1.5-alpha` publicada com `clock_epoch_ms` e `sleep_ms`.

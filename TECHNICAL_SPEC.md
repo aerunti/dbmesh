@@ -1451,7 +1451,10 @@ Assinaturas assimétricas Ed25519 (RFC 8032) implementadas em
 `seed-libs/ed25519`, usadas em grants, eventos de outbox e no manifesto.
 O manifesto é assinado com HMAC-SHA256 ou Ed25519 quando o provider tem chave;
 o consumer verifica a assinatura no `sync-config` e pode exigir assinatura com
-`require_manifest_signature`. Registry trust/ranking implementado (`trust`, `rank`, `min_trust`). Federation
+`require_manifest_signature`. Discovery público em
+`/.well-known/dbmesh.json`. `access=public` libera leitura anônima de
+manifesto/schema/snapshot/changes/query sob rate limit; escrita, grants e
+métricas continuam autenticados. Registry trust/ranking implementado (`trust`, `rank`, `min_trust`). Federation
 com pushdown, inner/left join, count/sum e group_by implementada. Relógio de
 parede portátil (`clock_epoch_ms`/`time_now_ms`) usado para grants e
 timestamps; `clock_monotonic_ms` permanece para deadlines/backoff.

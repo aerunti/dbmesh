@@ -39,7 +39,7 @@ sink, edge, registry e daemon.
 | `table` | vazio | tabela/view de origem; vazio usa `dataset` |
 | `primary_key` | `id` | coluna publicada como chave primária |
 | `role` | `production` | `production`, `reference` ou `edge` |
-| `access` | `authenticated` | metadado de acesso do manifesto |
+| `access` | `authenticated` | `authenticated` ou `public` (leitura anônima) |
 | `write_mode` | `central-first` (items) / `none` (genérico) | `central-first` ou `none` |
 | `dataset_version` | `1` | versão publicada do dataset |
 | `schema_version` | `1` | versão do schema (muda → re-snapshot) |
@@ -276,6 +276,26 @@ Sem `require_manifest_signature`, um manifesto não assinado continua aceito
 para compatibilidade; com a flag, ausência/invalidade falha o sync
 (`MANIFEST_SIGNATURE_REQUIRED`, `MANIFEST_SIGNATURE_INVALID`,
 `MANIFEST_SIGNATURE_UNAVAILABLE`).
+
+### 3.1.1 Discovery e leitura pública
+
+```sh
+curl http://127.0.0.1:18585/.well-known/dbmesh.json
+```
+
+O discovery (`dbmesh/discovery/v1`) é público e informa nome, `access`,
+`auth.required`, manifesto e endpoints de schema/snapshot/changes/query.
+
+Com `access=public`, as rotas de leitura aceitam requisições sem token, sempre
+sujeitas ao rate limit configurado:
+
+```ini
+access=public
+rate_limit_per_minute=120
+```
+
+Escrita (`/v1/operations`, `/v1/offline-grants`, `/v1/outbox`) e
+`/v1/metrics` continuam exigindo `Authorization: Bearer TOKEN`.
 
 ### 3.2 Snapshot
 

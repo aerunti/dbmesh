@@ -59,6 +59,10 @@
 - grants offline e outbox para datasets genéricos, com allowlist por operação;
 - manifesto assinado com HMAC-SHA256/Ed25519 quando o provider tem chave e
   verificação no consumer (`require_manifest_signature` opcional para exigir);
+- discovery público em `/.well-known/dbmesh.json` com auth, manifesto e
+  endpoints por dataset;
+- `access=public` com leitura anônima de manifesto/schema/snapshot/changes/query
+  e rate limit; escrita/grants/outbox/métricas continuam autenticados;
 
 - consumer CLI;
 - manifesto `dbmesh/manifest/v1` com dataset `items`;
@@ -161,6 +165,10 @@
   `tests/manifest-signature-e2e.ps1` - assinatura HMAC/Ed25519 do manifesto,
   sync com a chave correta, chave errada, manifesto ausente e
   `require_manifest_signature`;
+- `tests/public-read-e2e.sh` (SQLite/PostgreSQL/MySQL) e
+  `tests/public-read-e2e.ps1` - discovery público, leitura anônima com
+  `access=public`, 429 com `Retry-After`, escrita/métricas 401 e dataset
+  autenticado fechado;
 - `tests/cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e `tests/cdc-e2e.ps1` -
   triggers, sequência do change log, upsert/update/delete e ausência de replay;
 - `tests/daemon-e2e.sh` / `tests/daemon-e2e.ps1` - daemon com ciclos
@@ -419,6 +427,28 @@ pwsh -File tests/generic-cdc-e2e.ps1
 pwsh -File tests/generic-write-e2e.ps1
 => ok
 ```
+
+### Discovery e leitura pública
+
+```text
+Linux:
+bash tests/public-read-e2e.sh sqlite /root/seedlang/.build/seedc
+=> ok (sqlite public-read)
+
+bash tests/public-read-e2e.sh postgres /root/seedlang/.build/seedc
+=> ok (postgres public-read)
+
+bash tests/public-read-e2e.sh mysql /root/seedlang/.build/seedc
+=> ok (mysql public-read)
+
+Windows:
+pwsh -File tests/public-read-e2e.ps1
+=> ok
+```
+
+`/.well-known/dbmesh.json` responde sem token com `dbmesh/discovery/v1`.
+`access=public` permite manifesto/schema/snapshot/changes/query anônimos sob
+rate limit; `POST /v1/operations` e `/v1/metrics` sem token continuam 401.
 
 ### Manifesto assinado
 

@@ -21,7 +21,7 @@ datasets publicados com schema e operações declaradas.
 | Sources | SQLite, PostgreSQL, MySQL, MariaDB |
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transporte | HTTP/1.1, snapshot chunked >10 MiB, HTTPS/mTLS no terminador |
-| Autenticação | Bearer token / `X-DBMesh-Key` |
+| Autenticação | Bearer token / `X-DBMesh-Key`; `access=public` permite leitura anônima com rate limit |
 | Leitura | manifesto assinado, schema, snapshot paginado, change feed CDC, query read-only |
 | CDC | change log + triggers por tabela publicada nos quatro sources |
 | Datasets | `items` e datasets genéricos com escrita central-first e CDC (`catalog`, ...) |
@@ -145,6 +145,7 @@ Provider/edge:
 
 | Método | Rota |
 |---|---|
+| GET | `/.well-known/dbmesh.json` |
 | GET | `/v1/health` |
 | GET | `/v1/ready` |
 | GET | `/v1/metrics` |
@@ -189,6 +190,9 @@ bash tests/generic-write-e2e.sh mysql /caminho/seedc
 bash tests/manifest-signature-e2e.sh sqlite /caminho/seedc
 bash tests/manifest-signature-e2e.sh postgres /caminho/seedc
 bash tests/manifest-signature-e2e.sh mysql /caminho/seedc
+bash tests/public-read-e2e.sh sqlite /caminho/seedc
+bash tests/public-read-e2e.sh postgres /caminho/seedc
+bash tests/public-read-e2e.sh mysql /caminho/seedc
 bash tests/mariadb-e2e.sh /caminho/seedc
 bash tests/outbox-lease-e2e.sh sqlite /caminho/seedc
 bash tests/registry-e2e.sh /caminho/seedc
@@ -211,6 +215,7 @@ pwsh -File tests/cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\caminho\seedc.exe
+pwsh -File tests/public-read-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\caminho\seedc.exe
 ```
 
@@ -232,6 +237,9 @@ tabelas; veja [INSTALL.md](INSTALL.md).
 - O provider assina o manifesto quando tem chave configurada; o consumer
   verifica se também tiver chave e pode exigir assinatura com
   `require_manifest_signature=1`.
+- `access=public` libera apenas leitura anônima (manifesto, discovery, schema,
+  snapshot, changes e query); escrita, grants, outbox e métricas continuam
+  exigindo token. OIDC e row/column policies ainda não existem.
 - Cursors antigos (baseados em `version`) são migrados com um novo snapshot
   quando ficam à frente da sequência do change log.
 - Federation é read-only e não faz sharding/rebalanceamento.

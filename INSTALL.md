@@ -138,7 +138,7 @@ Os E2E assumem servidores locais:
 | `mysql-e2e.sh`, `mysql-ops-e2e.sh`, `mysql-sink-e2e.sh` | MySQL em `127.0.0.1:3307` |
 | `mariadb-e2e.sh` | MariaDB 11 em `127.0.0.1:3308` |
 | `cdc-e2e.sh postgres|mysql` | mesmos servidores acima |
-| `generic-cdc-e2e.sh`, `generic-write-e2e.sh` e `manifest-signature-e2e.sh` (postgres/mysql) | mesmos servidores acima |
+| `generic-cdc-e2e.sh`, `generic-write-e2e.sh`, `manifest-signature-e2e.sh` e `public-read-e2e.sh` (postgres/mysql) | mesmos servidores acima |
 
 Exemplo com containers:
 

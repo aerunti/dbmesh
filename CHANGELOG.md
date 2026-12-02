@@ -32,5 +32,8 @@ Primeira versão executável do DBMesh.
 - grants offline e ingestão de outbox para datasets genéricos;
 - manifesto assinado com HMAC-SHA256 ou Ed25519 e verificação no consumer,
   com `require_manifest_signature` para exigir assinatura;
+- discovery público em `/.well-known/dbmesh.json`;
+- `access=public` com leitura anônima de manifesto/schema/snapshot/changes/query
+  sob rate limit, mantendo escrita e métricas autenticadas;
 - `SCOPE_V0_1.md` com o escopo explícito da versão;
 - E2E Linux, Windows e macOS arm64 para as funcionalidades acima.
