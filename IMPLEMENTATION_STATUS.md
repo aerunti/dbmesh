@@ -311,10 +311,10 @@ pwsh -File tests/sql-crud-e2e.ps1   => ok
 Covers /v1/exec (parameters, dialect, CRUD, RETURNING, WHERE guard, dangerous
 functions, multiple statements), /v1/batch and /v1/transaction with rollback,
 deferred sessions, OpenAPI/docs, pg-api /pg/v1/query, write/read-only and policy
-guards, and dataset mounts. The macOS build of this slice is blocked by the
-seed-release-0.1.4 macOS backend (`data code pointer ... has no label`); the
-Linux compiler cross-compile segfaults, so macOS is not validated for this
-slice. Linux (SQLite/PostgreSQL/MySQL) and Windows are.
+guards, and dataset mounts. Linux (SQLite/PostgreSQL/MySQL), Windows and
+macOS arm64 are green. The SQL CRUD block is kept at the end of `main.sd`
+because the seed-release macOS backend mislabels a data->code relocation
+when it is emitted before the provider handlers.
 
 ### Domain handler `item.adjust`
 

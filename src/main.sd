@@ -4477,883 +4477,6 @@ fn dbmesh_sql_query(cfg: SourceConfig, body: string) -> string {
   return dbmesh_json_response(200, "OK", out);
 }
 
-// --------------------------------------------------------------- SQL CRUD
-// `/v1/exec`, `/v1/batch` and `/v1/transaction` are the pg-api-shaped escape
-// hatch. They are opt-in (`sql_allow_write`), audited, and execute against the
-// base table; the declared dataset policy is not applied, so a provider with
-// row/column policies refuses them unless `sql_bypass_policies=1`.
-
-// Traduzir um `mount=` (dataset|kind|conexao) para uma config independente.
-fn dbmesh_resolve_mount(cfg: SourceConfig, name: string) -> SourceConfig {
-  let clean = text_trim(name);
-  if clean == "" || clean == cfg.dataset { return cfg; }
-  let i = 0;
-  while i < len(cfg.mounts) {
-    let parts = text_split_all(get(ref cfg.mounts, i), "|");
-    if len(parts) >= 3 && get(ref parts, 0) == clean {
-      let m = cfg;
-      m.dataset = clean;
-      m.kind = get(ref parts, 1);
-      m.table = clean;
-      if m.kind == "sqlite" {
-        m.sqlite = get(ref parts, 2);
-        if len(parts) >= 4 { m.table = get(ref parts, 3); }
-      } else if len(parts) >= 7 {
-        m.host = get(ref parts, 2);
-        m.dbport = int(get(ref parts, 3));
-        m.user = get(ref parts, 4);
-        m.password = get(ref parts, 5);
-        m.database = get(ref parts, 6);
-        if len(parts) >= 8 { m.table = get(ref parts, 7); }
-      }
-      m.write_mode = "none";
-      m.policy_columns = List[string]();
-      m.tenant_column = "";
-      m.tenant_value = "";
-      return m;
-    }
-    i = i + 1;
-  }
-  let none = cfg;
-  none.kind = "";
-  return none;
-}
-
-fn dbmesh_sql_backend_dialect(cfg: SourceConfig) -> string {
-  if cfg.kind == "postgres" { return "postgres"; }
-  if cfg.kind == "mysql" || cfg.kind == "mariadb" { return "mysql"; }
-  return "sqlite";
-}
-
-fn dbmesh_sql_requested_dialect(cfg: SourceConfig) -> string {
-  let want = dbmesh_lower(cfg.sql_dialect);
-  if want == "" || want == "auto" { return "auto"; }
-  if want == "postgres" { return "postgres"; }
-  if want == "mysql" || want == "mariadb" { return "mysql"; }
-  if want == "sqlite" { return "sqlite"; }
-  return want;
-}
-
-// Accept both `?` (internal) and `$n` (pg-api style) placeholders.
-fn dbmesh_sql_qmark(sql: string) -> string {
-  let out = "";
-  let i = 0;
-  while i < len(sql) {
-    let c = byte_at(sql, i);
-    if c == 36 {
-      let j = i + 1;
-      let digits = 0;
-      while j < len(sql) && byte_at(sql, j) >= 48 && byte_at(sql, j) <= 57 {
-        j = j + 1;
-        digits = digits + 1;
-      }
-      if digits > 0 {
-        out = out + "?";
-        i = j;
-      } else {
-        out = out + "$";
-        i = i + 1;
-      }
-    } else {
-      out = out + sql[i..i + 1];
-      i = i + 1;
-    }
-  }
-  return out;
-}
-
-fn dbmesh_sql_first_word(lower: string) -> string {
-  let i = 0;
-  while i < len(lower) && byte_at(lower, i) != 32 { i = i + 1; }
-  return lower[0..i];
-}
-
-fn dbmesh_sql_has_token(padded: string, name: string) -> bool {
-  if text_contains(padded, " " + name + " ") { return true; }
-  if text_contains(padded, " " + name + ",") { return true; }
-  if text_contains(padded, " " + name + ")") { return true; }
-  if text_contains(padded, " " + name + ";") { return true; }
-  return false;
-}
-
-fn dbmesh_sql_word(padded: string, word: string) -> bool {
-  return text_contains(padded, " " + word + " ");
-}
-
-fn dbmesh_sql_exec_check(cfg: SourceConfig, sql: string) -> string {
-  let trimmed = text_trim(sql);
-  if len(trimmed) == 0 { return "SQL_REQUIRED"; }
-  if text_contains(trimmed, ";") { return "SQL_MULTIPLE_STATEMENTS"; }
-  if text_contains(trimmed, "--") || text_contains(trimmed, "/*") {
-    return "SQL_COMMENTS_NOT_ALLOWED";
-  }
-  let lower = dbmesh_lower(trimmed);
-  let padded = " " + lower + " ";
-  if text_contains(padded, "lo_import") || text_contains(padded, "lo_export") ||
-     text_contains(padded, "dblink") || text_contains(padded, "pg_sleep") ||
-     text_contains(padded, "load_file") || text_contains(padded, "xp_cmdshell") ||
-     text_contains(padded, "pg_read_file") || text_contains(padded, "pg_write_file") {
-    return "SQL_FUNCTION_NOT_ALLOWED";
-  }
-  let first = dbmesh_sql_first_word(lower);
-  let is_select = first == "select" || first == "show" || first == "explain" ||
-                  first == "values";
-  let is_insert = first == "insert";
-  let is_update = first == "update";
-  let is_delete = first == "delete";
-  let is_with = first == "with";
-  if !is_select && !is_insert && !is_update && !is_delete && !is_with {
-    return "SQL_STATEMENT_NOT_ALLOWED";
-  }
-  let writes = is_insert || is_update || is_delete;
-  if is_with {
-    if dbmesh_sql_word(padded, "insert") || dbmesh_sql_word(padded, "update") ||
-       dbmesh_sql_word(padded, "delete") {
-      writes = true;
-    }
-  }
-  if writes && !cfg.sql_allow_write { return "SQL_WRITE_DISABLED"; }
-  if (is_update || is_delete) && cfg.sql_require_where {
-    if !dbmesh_sql_word(padded, "where") { return "SQL_WHERE_REQUIRED"; }
-  }
-  if len(cfg.sql_tables) > 0 {
-    let found = false;
-    let t = 0;
-    while t < len(cfg.sql_tables) {
-      if dbmesh_sql_has_token(padded, dbmesh_lower(get(ref cfg.sql_tables, t))) {
-        found = true;
-      }
-      t = t + 1;
-    }
-    if !found { return "SQL_TABLE_NOT_ALLOWED"; }
-  }
-  return "";
-}
-
-fn dbmesh_sql_params(ref doc: JsonDoc, idx: int) -> List[DbValue] {
-  let params = List[DbValue]();
-  let p = json_object_get(ref doc, idx, "params");
-  if p < 0 || json_kind(ref doc, p) != 5 { return params; }
-  let i = 0;
-  while i < json_array_len(ref doc, p) {
-    let v = json_array_at(ref doc, p, i);
-    let k = json_kind(ref doc, v);
-    if k == 0 {
-      push(ref params, db_null());
-    } else if k == 1 {
-      push(ref params, db_int(0));
-    } else if k == 2 {
-      push(ref params, db_int(1));
-    } else if k == 3 {
-      let t = json_number_text(ref doc, v);
-      if text_find(t, ".") >= 0 {
-        push(ref params, db_float(t));
-      } else {
-        push(ref params, db_int(int(t)));
-      }
-    } else if k == 4 {
-      push(ref params, db_text(json_string(ref doc, v)));
-    } else {
-      push(ref params, db_null());
-    }
-    i = i + 1;
-  }
-  return params;
-}
-
-fn dbmesh_sql_result_json(cfg: SourceConfig, ref result: DbResult) -> string {
-  let columns_json = "[";
-  let c = 0;
-  while c < db_result_column_count(ref result) {
-    if c > 0 { columns_json = columns_json + ","; }
-    columns_json = columns_json +
-        dbmesh_json_quote(db_result_column(ref result, c));
-    c = c + 1;
-  }
-  columns_json = columns_json + "]";
-  let rows_json = "[";
-  let r = 0;
-  while r < db_result_row_count(ref result) {
-    if r > 0 { rows_json = rows_json + ","; }
-    rows_json = rows_json + "[";
-    let col = 0;
-    while col < db_result_column_count(ref result) {
-      if col > 0 { rows_json = rows_json + ","; }
-      rows_json = rows_json +
-          dbmesh_value_json(db_result_value(ref result, r, col));
-      col = col + 1;
-    }
-    rows_json = rows_json + "]";
-    r = r + 1;
-  }
-  rows_json = rows_json + "]";
-  return "{\"columns\":" + columns_json + ",\"rows\":" + rows_json +
-         ",\"row_count\":" + str(db_result_row_count(ref result)) +
-         ",\"affected\":" + str(result.affected) +
-         ",\"last_id\":" + str(result.last_id) +
-         ",\"dialect\":" +
-         dbmesh_json_quote(dbmesh_sql_backend_dialect(cfg)) + "}";
-}
-
-fn dbmesh_sql_audit_detail(cfg: SourceConfig, sql: string) -> string {
-  let text = sql;
-  if len(text) > 200 { text = text[0..200]; }
-  return dbmesh_sql_backend_dialect(cfg) + ":" + text;
-}
-
-fn dbmesh_sql_db_error(ref result: DbResult) -> string {
-  let msg = db_result_error(ref result);
-  let code = "SQL_ERROR";
-  let detail = msg;
-  let status = 400;
-  let bar = text_find(msg, "|");
-  if bar > 0 {
-    code = msg[0..bar];
-    detail = msg[bar + 1..len(msg)];
-  }
-  if code == "SQL_WRITE_DISABLED" || code == "SQL_TOO_MANY_ROWS" ||
-     code == "SQL_POLICY_CONFLICT" || code == "SQL_FUNCTION_NOT_ALLOWED" {
-    status = 403;
-  }
-  return dbmesh_error_response(status, code, detail);
-}
-
-fn dbmesh_exec_sqlite(cfg: SourceConfig, sql: string, params: List[DbValue],
-                      max_affected: int) -> DbResult {
-  let db = sqlite_open(cfg.sqlite);
-  if db == 0 {
-    return dbmesh_error_result("SQL_ERROR|cannot open sqlite source");
-  }
-  let begun = sqlite_exec(db, "begin immediate");
-  if !db_result_ok(ref begun) {
-    sqlite_close(db);
-    return begun;
-  }
-  let result = sqlite_run(db, sql, params);
-  if !db_result_ok(ref result) {
-    let ignored = sqlite_exec(db, "rollback");
-    sqlite_close(db);
-    return result;
-  }
-  if max_affected > 0 && result.affected > max_affected {
-    let ignored = sqlite_exec(db, "rollback");
-    sqlite_close(db);
-    return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
-                               str(result.affected));
-  }
-  let committed = sqlite_exec(db, "commit");
-  sqlite_close(db);
-  if !db_result_ok(ref committed) { return committed; }
-  return result;
-}
-
-fn dbmesh_exec_pg(cfg: SourceConfig, sql: string, params: List[DbValue],
-                  max_affected: int) -> DbResult {
-  match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
-                   cfg.database) {
-    Result.Err(error) => {
-      return dbmesh_error_result("SQL_ERROR|postgres: " + error);
-    }
-    Result.Ok(socket) => {
-      let begun = pg_query(ref socket, "begin");
-      if !db_result_ok(ref begun) {
-        pg_close(socket);
-        return begun;
-      }
-      let result = pg_run(ref socket, dbmesh_pg_sql(sql), params);
-      if !db_result_ok(ref result) {
-        let ignored = pg_query(ref socket, "rollback");
-        pg_close(socket);
-        return result;
-      }
-      if max_affected > 0 && result.affected > max_affected {
-        let ignored = pg_query(ref socket, "rollback");
-        pg_close(socket);
-        return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
-                                   str(result.affected));
-      }
-      let committed = pg_query(ref socket, "commit");
-      pg_close(socket);
-      if !db_result_ok(ref committed) { return committed; }
-      return result;
-    }
-  }
-}
-
-fn dbmesh_exec_mysql(cfg: SourceConfig, sql: string, params: List[DbValue],
-                     max_affected: int) -> DbResult {
-  match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
-                      cfg.database) {
-    Result.Err(error) => {
-      return dbmesh_error_result("SQL_ERROR|mysql: " + error);
-    }
-    Result.Ok(socket) => {
-      let begun = mysql_query(ref socket, "begin");
-      if !db_result_ok(ref begun) {
-        mysql_close(socket);
-        return begun;
-      }
-      let result = mysql_run(ref socket, sql, params);
-      if !db_result_ok(ref result) {
-        let ignored = mysql_query(ref socket, "rollback");
-        mysql_close(socket);
-        return result;
-      }
-      if max_affected > 0 && result.affected > max_affected {
-        let ignored = mysql_query(ref socket, "rollback");
-        mysql_close(socket);
-        return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
-                                   str(result.affected));
-      }
-      let committed = mysql_query(ref socket, "commit");
-      mysql_close(socket);
-      if !db_result_ok(ref committed) { return committed; }
-      return result;
-    }
-  }
-}
-
-fn dbmesh_exec_one(cfg: SourceConfig, sql: string, params: List[DbValue],
-                   max_affected: int) -> DbResult {
-  if cfg.kind == "postgres" {
-    return dbmesh_exec_pg(cfg, sql, params, max_affected);
-  }
-  if cfg.kind == "mysql" || cfg.kind == "mariadb" {
-    return dbmesh_exec_mysql(cfg, sql, params, max_affected);
-  }
-  return dbmesh_exec_sqlite(cfg, sql, params, max_affected);
-}
-
-fn dbmesh_sql_exec(cfg: SourceConfig, body: string) -> string {
-  let doc = json_new();
-  json_parse_into(ref doc, body);
-  let target = cfg;
-  let ds_idx = json_object_get(ref doc, 0, "dataset");
-  if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
-    target = dbmesh_resolve_mount(cfg, json_string(ref doc, ds_idx));
-    if target.kind == "" {
-      return dbmesh_error_response(404, "DATASET_NOT_FOUND",
-                                   "dataset is not mounted");
-    }
-  }
-  let sql_idx = json_object_get(ref doc, 0, "sql");
-  if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
-  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
-    return dbmesh_error_response(400, "SQL_REQUIRED",
-                                 "sql (or query) is required");
-  }
-  let sql = json_string(ref doc, sql_idx);
-  let requested = dbmesh_sql_requested_dialect(target);
-  let backend = dbmesh_sql_backend_dialect(target);
-  if requested != "auto" && requested != backend {
-    return dbmesh_error_response(400, "DIALECT_MISMATCH",
-        "requested dialect " + requested + " but backend is " + backend);
-  }
-  if (target.tenant_column != "" || len(target.policy_columns) > 0) &&
-     !target.sql_bypass_policies {
-    return dbmesh_error_response(400, "SQL_POLICY_CONFLICT",
-        "SQL runs against the base table and bypasses row/column policies; " +
-        "set sql_bypass_policies=1 to allow");
-  }
-  let check = dbmesh_sql_exec_check(target, sql);
-  if check != "" {
-    return dbmesh_error_response(400, check, "statement is not allowed");
-  }
-  let params = dbmesh_sql_params(ref doc, 0);
-  let result = dbmesh_exec_one(target, dbmesh_sql_qmark(sql), params,
-                               target.sql_max_affected);
-  if !db_result_ok(ref result) { return dbmesh_sql_db_error(ref result); }
-  let ignored = dbmesh_audit_insert_cfg("provider", target, "sql-client",
-      "sql.exec", "", "", "", dbmesh_sql_audit_detail(target, sql));
-  g_metrics_query_count = g_metrics_query_count + 1;
-  g_metrics_rows = g_metrics_rows + db_result_row_count(ref result);
-  return dbmesh_json_response(200, "OK",
-      "{\"success\":true,\"data\":" +
-      dbmesh_sql_result_json(target, ref result) + "}");
-}
-
-fn dbmesh_batch_statements(ref doc: JsonDoc) -> int {
-  let s = json_object_get(ref doc, 0, "statements");
-  if s < 0 { s = json_object_get(ref doc, 0, "queries"); }
-  return s;
-}
-
-fn dbmesh_batch_sql_of(ref doc: JsonDoc, stmt: int) -> string {
-  let idx = json_object_get(ref doc, stmt, "sql");
-  if idx < 0 { idx = json_object_get(ref doc, stmt, "query"); }
-  if idx < 0 || json_kind(ref doc, idx) != 4 { return ""; }
-  return json_string(ref doc, idx);
-}
-
-fn dbmesh_batch_tx(ref doc: JsonDoc, force_tx: bool) -> bool {
-  if force_tx { return true; }
-  let idx = json_object_get(ref doc, 0, "transaction");
-  if idx >= 0 && json_kind(ref doc, idx) == 2 { return true; }
-  if idx >= 0 && json_kind(ref doc, idx) == 1 { return false; }
-  return false;
-}
-
-fn dbmesh_batch_check(cfg: SourceConfig, ref doc: JsonDoc,
-                      stmts: int) -> string {
-  let n = json_array_len(ref doc, stmts);
-  if n == 0 { return "BAD_REQUEST|statements must not be empty"; }
-  if n > cfg.sql_max_batch {
-    return "BATCH_TOO_LARGE|at most " + str(cfg.sql_max_batch) + " statements";
-  }
-  let i = 0;
-  while i < n {
-    let st = json_array_at(ref doc, stmts, i);
-    let sql = dbmesh_batch_sql_of(ref doc, st);
-    if sql == "" {
-      return "BAD_REQUEST|statement " + str(i) + " has no sql";
-    }
-    let check = dbmesh_sql_exec_check(cfg, sql);
-    if check != "" { return check + "|statement " + str(i); }
-    i = i + 1;
-  }
-  return "";
-}
-
-fn dbmesh_batch_error(error: string) -> string {
-  let code = error;
-  let detail = error;
-  let bar = text_find(error, "|");
-  if bar > 0 {
-    code = error[0..bar];
-    detail = error[bar + 1..len(error)];
-  }
-  return dbmesh_error_response(400, code, detail);
-}
-
-fn dbmesh_batch_sqlite(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
-                       tx: bool) -> string {
-  let db = sqlite_open(cfg.sqlite);
-  if db == 0 {
-    return dbmesh_error_response(500, "SQL_ERROR", "cannot open sqlite source");
-  }
-  if tx {
-    let begun = sqlite_exec(db, "begin immediate");
-    if !db_result_ok(ref begun) {
-      sqlite_close(db);
-      return dbmesh_sql_db_error(ref begun);
-    }
-  }
-  let out = "[";
-  let n = json_array_len(ref doc, stmts);
-  let i = 0;
-  while i < n {
-    let st = json_array_at(ref doc, stmts, i);
-    let sql = dbmesh_batch_sql_of(ref doc, st);
-    let params = dbmesh_sql_params(ref doc, st);
-    let r = sqlite_run(db, dbmesh_sql_qmark(sql), params);
-    if !db_result_ok(ref r) {
-      if tx { let ignored = sqlite_exec(db, "rollback"); }
-      sqlite_close(db);
-      return dbmesh_error_response(400, "BATCH_FAILED",
-          "statement " + str(i) + ": " + db_result_error(ref r));
-    }
-    if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
-      if tx { let ignored = sqlite_exec(db, "rollback"); }
-      sqlite_close(db);
-      return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
-          "statement " + str(i));
-    }
-    if i > 0 { out = out + ","; }
-    out = out + dbmesh_sql_result_json(cfg, ref r);
-    i = i + 1;
-  }
-  if tx {
-    let committed = sqlite_exec(db, "commit");
-    if !db_result_ok(ref committed) {
-      sqlite_close(db);
-      return dbmesh_sql_db_error(ref committed);
-    }
-  }
-  sqlite_close(db);
-  let tx_json = "false";
-  if tx { tx_json = "true"; }
-  return dbmesh_json_response(200, "OK",
-      "{\"success\":true,\"transaction\":" + tx_json +
-      ",\"results\":" + out + "]}");
-}
-
-fn dbmesh_batch_pg(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
-                   tx: bool) -> string {
-  match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
-                   cfg.database) {
-    Result.Err(error) => {
-      return dbmesh_error_response(503, "CONNECT_ERROR", "postgres: " + error);
-    }
-    Result.Ok(socket) => {
-      if tx {
-        let begun = pg_query(ref socket, "begin");
-        if !db_result_ok(ref begun) {
-          pg_close(socket);
-          return dbmesh_sql_db_error(ref begun);
-        }
-      }
-      let out = "[";
-      let n = json_array_len(ref doc, stmts);
-      let i = 0;
-      while i < n {
-        let st = json_array_at(ref doc, stmts, i);
-        let sql = dbmesh_batch_sql_of(ref doc, st);
-        let params = dbmesh_sql_params(ref doc, st);
-        let r = pg_run(ref socket, dbmesh_pg_sql(dbmesh_sql_qmark(sql)),
-                       params);
-        if !db_result_ok(ref r) {
-          if tx { let ignored = pg_query(ref socket, "rollback"); }
-          pg_close(socket);
-          return dbmesh_error_response(400, "BATCH_FAILED",
-              "statement " + str(i) + ": " + db_result_error(ref r));
-        }
-        if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
-          if tx { let ignored = pg_query(ref socket, "rollback"); }
-          pg_close(socket);
-          return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
-              "statement " + str(i));
-        }
-        if i > 0 { out = out + ","; }
-        out = out + dbmesh_sql_result_json(cfg, ref r);
-        i = i + 1;
-      }
-      if tx {
-        let committed = pg_query(ref socket, "commit");
-        if !db_result_ok(ref committed) {
-          pg_close(socket);
-          return dbmesh_sql_db_error(ref committed);
-        }
-      }
-      pg_close(socket);
-      let tx_json = "false";
-      if tx { tx_json = "true"; }
-      return dbmesh_json_response(200, "OK",
-          "{\"success\":true,\"transaction\":" + tx_json +
-          ",\"results\":" + out + "]}");
-    }
-  }
-}
-
-fn dbmesh_batch_mysql(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
-                      tx: bool) -> string {
-  match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
-                      cfg.database) {
-    Result.Err(error) => {
-      return dbmesh_error_response(503, "CONNECT_ERROR", "mysql: " + error);
-    }
-    Result.Ok(socket) => {
-      if tx {
-        let begun = mysql_query(ref socket, "begin");
-        if !db_result_ok(ref begun) {
-          mysql_close(socket);
-          return dbmesh_sql_db_error(ref begun);
-        }
-      }
-      let out = "[";
-      let n = json_array_len(ref doc, stmts);
-      let i = 0;
-      while i < n {
-        let st = json_array_at(ref doc, stmts, i);
-        let sql = dbmesh_batch_sql_of(ref doc, st);
-        let params = dbmesh_sql_params(ref doc, st);
-        let r = mysql_run(ref socket, dbmesh_sql_qmark(sql), params);
-        if !db_result_ok(ref r) {
-          if tx { let ignored = mysql_query(ref socket, "rollback"); }
-          mysql_close(socket);
-          return dbmesh_error_response(400, "BATCH_FAILED",
-              "statement " + str(i) + ": " + db_result_error(ref r));
-        }
-        if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
-          if tx { let ignored = mysql_query(ref socket, "rollback"); }
-          mysql_close(socket);
-          return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
-              "statement " + str(i));
-        }
-        if i > 0 { out = out + ","; }
-        out = out + dbmesh_sql_result_json(cfg, ref r);
-        i = i + 1;
-      }
-      if tx {
-        let committed = mysql_query(ref socket, "commit");
-        if !db_result_ok(ref committed) {
-          mysql_close(socket);
-          return dbmesh_sql_db_error(ref committed);
-        }
-      }
-      mysql_close(socket);
-      let tx_json = "false";
-      if tx { tx_json = "true"; }
-      return dbmesh_json_response(200, "OK",
-          "{\"success\":true,\"transaction\":" + tx_json +
-          ",\"results\":" + out + "]}");
-    }
-  }
-}
-
-fn dbmesh_batch_run(cfg: SourceConfig, body: string, force_tx: bool) -> string {
-  let doc = json_new();
-  json_parse_into(ref doc, body);
-  let target = cfg;
-  let ds_idx = json_object_get(ref doc, 0, "dataset");
-  if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
-    target = dbmesh_resolve_mount(cfg, json_string(ref doc, ds_idx));
-    if target.kind == "" {
-      return dbmesh_error_response(404, "DATASET_NOT_FOUND",
-                                   "dataset is not mounted");
-    }
-  }
-  let stmts = dbmesh_batch_statements(ref doc);
-  if stmts < 0 || json_kind(ref doc, stmts) != 5 {
-    return dbmesh_error_response(400, "BAD_REQUEST",
-                                 "statements must be an array");
-  }
-  let check = dbmesh_batch_check(target, ref doc, stmts);
-  if check != "" { return dbmesh_batch_error(check); }
-  let tx = dbmesh_batch_tx(ref doc, force_tx);
-  let tx_text = "0";
-  if tx { tx_text = "1"; }
-  let ignored = dbmesh_audit_insert_cfg("provider", target, "sql-client",
-      "sql.batch", "", "", "",
-      "n=" + str(json_array_len(ref doc, stmts)) + " tx=" + tx_text);
-  g_metrics_query_count = g_metrics_query_count + 1;
-  if target.kind == "postgres" {
-    return dbmesh_batch_pg(target, ref doc, stmts, tx);
-  }
-  if target.kind == "mysql" || target.kind == "mariadb" {
-    return dbmesh_batch_mysql(target, ref doc, stmts, tx);
-  }
-  return dbmesh_batch_sqlite(target, ref doc, stmts, tx);
-}
-
-fn dbmesh_session_is_dead(id: string) -> bool {
-  let i = 0;
-  while i < len(g_sess_dead) {
-    if get(ref g_sess_dead, i) == id { return true; }
-    i = i + 1;
-  }
-  return false;
-}
-
-fn dbmesh_session_find(id: string, ttl_ms: int) -> int {
-  if dbmesh_session_is_dead(id) { return -1; }
-  let now = dbmesh_wall_ms();
-  let i = 0;
-  while i < len(g_sess_ids) {
-    if get(ref g_sess_ids, i) == id {
-      if now - get(ref g_sess_ts, i) > ttl_ms { return -2; }
-      return i;
-    }
-    i = i + 1;
-  }
-  return -1;
-}
-
-fn dbmesh_session_live_count(ttl_ms: int) -> int {
-  let now = dbmesh_wall_ms();
-  let n = 0;
-  let i = 0;
-  while i < len(g_sess_ids) {
-    let id = get(ref g_sess_ids, i);
-    if !dbmesh_session_is_dead(id) && now - get(ref g_sess_ts, i) <= ttl_ms {
-      n = n + 1;
-    }
-    i = i + 1;
-  }
-  return n;
-}
-
-fn dbmesh_session_pending_count(id: string) -> int {
-  let n = 0;
-  let i = 0;
-  while i < len(g_pend_ids) {
-    if get(ref g_pend_ids, i) == id { n = n + 1; }
-    i = i + 1;
-  }
-  return n;
-}
-
-fn dbmesh_session_open(cfg: SourceConfig) -> string {
-  if dbmesh_session_live_count(cfg.sql_session_ttl_ms) >= 1000 {
-    return dbmesh_error_response(503, "SESSION_LIMIT",
-                                 "too many open sessions");
-  }
-  g_sess_seq = g_sess_seq + 1;
-  let now = dbmesh_wall_ms();
-  let id = "sess-" + str(now) + "-" + str(g_sess_seq);
-  push(ref g_sess_ids, id);
-  push(ref g_sess_ts, now);
-  return dbmesh_json_response(200, "OK",
-      "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"expires_in_ms\":" + str(cfg.sql_session_ttl_ms) + "}");
-}
-
-fn dbmesh_session_statement(body: string) -> string {
-  let doc = json_new();
-  json_parse_into(ref doc, body);
-  let sql_idx = json_object_get(ref doc, 0, "sql");
-  if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
-  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 { return ""; }
-  return body;
-}
-
-fn dbmesh_session_query(cfg: SourceConfig, id: string, body: string) -> string {
-  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
-  if idx < 0 {
-    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
-                                 "session not found or expired");
-  }
-  let stmt = dbmesh_session_statement(body);
-  if stmt == "" {
-    return dbmesh_error_response(400, "SQL_REQUIRED",
-                                 "sql (or query) is required");
-  }
-  let queued = dbmesh_session_pending_count(id);
-  if queued >= cfg.sql_max_batch {
-    return dbmesh_error_response(400, "BATCH_TOO_LARGE",
-        "session holds at most " + str(cfg.sql_max_batch) + " statements");
-  }
-  push(ref g_pend_ids, id);
-  push(ref g_pend_stmts, stmt);
-  return dbmesh_json_response(200, "OK",
-      "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"queued\":" + str(queued + 1) + "}");
-}
-
-fn dbmesh_session_commit(cfg: SourceConfig, id: string) -> string {
-  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
-  if idx < 0 {
-    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
-                                 "session not found or expired");
-  }
-  let stmts = "[";
-  let n = 0;
-  let i = 0;
-  while i < len(g_pend_ids) {
-    if get(ref g_pend_ids, i) == id {
-      if n > 0 { stmts = stmts + ","; }
-      stmts = stmts + get(ref g_pend_stmts, i);
-      n = n + 1;
-    }
-    i = i + 1;
-  }
-  stmts = stmts + "]";
-  push(ref g_sess_dead, id);
-  if n == 0 {
-    return dbmesh_error_response(400, "BAD_REQUEST",
-                                 "session has no statements");
-  }
-  let wrapped = "{\"statements\":" + stmts + ",\"transaction\":true}";
-  return dbmesh_batch_run(cfg, wrapped, true);
-}
-
-fn dbmesh_session_delete(id: string) -> string {
-  push(ref g_sess_dead, id);
-  return dbmesh_json_response(200, "OK",
-      "{\"session_id\":" + dbmesh_json_quote(id) +
-      ",\"rolled_back\":true}");
-}
-
-fn dbmesh_session_id(path: string) -> string {
-  let prefix = "/v1/transaction/sessions/";
-  if !text_starts_with(path, prefix) { return ""; }
-  let rest = path[len(prefix)..len(path)];
-  let slash = text_find(rest, "/");
-  if slash < 0 { return rest; }
-  return rest[0..slash];
-}
-
-fn dbmesh_session_op(path: string) -> string {
-  let prefix = "/v1/transaction/sessions/";
-  if !text_starts_with(path, prefix) { return ""; }
-  let rest = path[len(prefix)..len(path)];
-  let slash = text_find(rest, "/");
-  if slash < 0 { return ""; }
-  return rest[slash + 1..len(rest)];
-}
-
-fn dbmesh_html_response(status: int, body: string) -> string {
-  let headers = List[string]();
-  http_header_add(ref headers, "Cache-Control", "no-store");
-  return http_response_headers(status, "OK", "text/html; charset=utf-8",
-                               headers, body, false);
-}
-
-fn dbmesh_openapi_json() -> string {
-  let paths = "{"
-    + "\"/v1/health\":{\"get\":{\"summary\":\"Health\"}},"
-    + "\"/health\":{\"get\":{\"summary\":\"Health alias\"}},"
-    + "\"/v1/manifest\":{\"get\":{\"summary\":\"Signed manifest\"}},"
-    + "\"/v1/query\":{\"post\":{\"summary\":\"Structured read query\"}},"
-    + "\"/v1/sql\":{\"post\":{\"summary\":\"Restricted read-only SQL\"}},"
-    + "\"/v1/exec\":{\"post\":{\"summary\":\"Parameterized SQL (read/write)\"}},"
-    + "\"/v1/batch\":{\"post\":{\"summary\":\"Batch statements\"}},"
-    + "\"/v1/transaction\":{\"post\":{\"summary\":\"Transactional batch\"}},"
-    + "\"/v1/transaction/sessions\":{\"post\":{\"summary\":\"Open a deferred session\"}},"
-    + "\"/v1/transaction/sessions/{id}/query\":{\"post\":{\"summary\":\"Queue a statement\"}},"
-    + "\"/v1/transaction/sessions/{id}/commit\":{\"post\":{\"summary\":\"Commit a session\"}},"
-    + "\"/v1/transaction/sessions/{id}\":{\"delete\":{\"summary\":\"Rollback a session\"}},"
-    + "\"/v1/datasets\":{\"get\":{\"summary\":\"Mounted datasets\"}},"
-    + "\"/v1/datasets/{dataset}/sql\":{\"post\":{\"summary\":\"Restricted SQL on a dataset\"}},"
-    + "\"/v1/datasets/{dataset}/exec\":{\"post\":{\"summary\":\"SQL on a mounted dataset\"}},"
-    + "\"/v1/datasets/{dataset}/batch\":{\"post\":{\"summary\":\"Batch on a mounted dataset\"}},"
-    + "\"/v1/datasets/{dataset}/transaction\":{\"post\":{\"summary\":\"Transaction on a mounted dataset\"}},"
-    + "\"/v1/operations\":{\"post\":{\"summary\":\"Central-first operations\"}},"
-    + "\"/v1/offline-grants\":{\"post\":{\"summary\":\"Issue an offline grant\"}},"
-    + "\"/v1/outbox\":{\"post\":{\"summary\":\"Ingest offline events\"}},"
-    + "\"/v1/audit\":{\"get\":{\"summary\":\"Audit entries\"}},"
-    + "\"/v1/metrics\":{\"get\":{\"summary\":\"Metrics\"}},"
-    + "\"/pg/v1/query\":{\"post\":{\"summary\":\"pg-api compatible SQL\"}}"
-    + "}";
-  return "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"DBMesh\"," +
-         "\"version\":\"0.1.0\"},\"paths\":" + paths + "}";
-}
-
-fn dbmesh_docs_html() -> string {
-  return "<!doctype html><html><head><title>DBMesh API</title></head><body>" +
-    "<h1>DBMesh API</h1>" +
-    "<p><a href='/openapi.json'>OpenAPI 3.0 JSON</a></p>" +
-    "<p>SQL: /v1/sql, /v1/exec, /v1/batch, /v1/transaction, " +
-    "/v1/transaction/sessions.</p>" +
-    "<p>Datasets: /v1/manifest, /v1/query, /v1/operations, " +
-    "/v1/offline-grants, /v1/outbox, /v1/audit, /v1/metrics.</p>" +
-    "</body></html>";
-}
-
-fn dbmesh_datasets_json(cfg: SourceConfig) -> string {
-  let out = "{\"datasets\":[{\"name\":" + dbmesh_json_quote(cfg.dataset) +
-            ",\"kind\":" + dbmesh_json_quote(cfg.kind) +
-            ",\"primary\":true}";
-  let i = 0;
-  while i < len(cfg.mounts) {
-    let parts = text_split_all(get(ref cfg.mounts, i), "|");
-    if len(parts) >= 3 {
-      out = out + ",{\"name\":" + dbmesh_json_quote(get(ref parts, 0)) +
-            ",\"kind\":" + dbmesh_json_quote(get(ref parts, 1)) +
-            ",\"primary\":false}";
-    }
-    i = i + 1;
-  }
-  return out + "]}";
-}
-
-fn dbmesh_dataset_sql_name(path: string) -> string {
-  let prefix = "/v1/datasets/";
-  if !text_starts_with(path, prefix) { return ""; }
-  let rest = path[len(prefix)..len(path)];
-  let slash = text_find(rest, "/");
-  if slash <= 0 { return ""; }
-  return rest[0..slash];
-}
-
-fn dbmesh_dataset_sql_op(path: string) -> string {
-  let prefix = "/v1/datasets/";
-  if !text_starts_with(path, prefix) { return ""; }
-  let rest = path[len(prefix)..len(path)];
-  let slash = text_find(rest, "/");
-  if slash <= 0 { return ""; }
-  return rest[slash + 1..len(rest)];
-}
-
 fn dbmesh_audit_entries(cfg: SourceConfig, limit: int) -> string {
   let params = List[DbValue]();
   push(ref params, db_int(limit));
@@ -8971,6 +8094,883 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
   let signature = ed25519_sign(seed, bytes(message));
   print(text_hex_encode_string(signature));
 }
+// --------------------------------------------------------------- SQL CRUD
+// `/v1/exec`, `/v1/batch` and `/v1/transaction` are the pg-api-shaped escape
+// hatch. They are opt-in (`sql_allow_write`), audited, and execute against the
+// base table; the declared dataset policy is not applied, so a provider with
+// row/column policies refuses them unless `sql_bypass_policies=1`.
+
+// Traduzir um `mount=` (dataset|kind|conexao) para uma config independente.
+fn dbmesh_resolve_mount(cfg: SourceConfig, name: string) -> SourceConfig {
+  let clean = text_trim(name);
+  if clean == "" || clean == cfg.dataset { return cfg; }
+  let i = 0;
+  while i < len(cfg.mounts) {
+    let parts = text_split_all(get(ref cfg.mounts, i), "|");
+    if len(parts) >= 3 && get(ref parts, 0) == clean {
+      let m = cfg;
+      m.dataset = clean;
+      m.kind = get(ref parts, 1);
+      m.table = clean;
+      if m.kind == "sqlite" {
+        m.sqlite = get(ref parts, 2);
+        if len(parts) >= 4 { m.table = get(ref parts, 3); }
+      } else if len(parts) >= 7 {
+        m.host = get(ref parts, 2);
+        m.dbport = int(get(ref parts, 3));
+        m.user = get(ref parts, 4);
+        m.password = get(ref parts, 5);
+        m.database = get(ref parts, 6);
+        if len(parts) >= 8 { m.table = get(ref parts, 7); }
+      }
+      m.write_mode = "none";
+      m.policy_columns = List[string]();
+      m.tenant_column = "";
+      m.tenant_value = "";
+      return m;
+    }
+    i = i + 1;
+  }
+  let none = cfg;
+  none.kind = "";
+  return none;
+}
+
+fn dbmesh_sql_backend_dialect(cfg: SourceConfig) -> string {
+  if cfg.kind == "postgres" { return "postgres"; }
+  if cfg.kind == "mysql" || cfg.kind == "mariadb" { return "mysql"; }
+  return "sqlite";
+}
+
+fn dbmesh_sql_requested_dialect(cfg: SourceConfig) -> string {
+  let want = dbmesh_lower(cfg.sql_dialect);
+  if want == "" || want == "auto" { return "auto"; }
+  if want == "postgres" { return "postgres"; }
+  if want == "mysql" || want == "mariadb" { return "mysql"; }
+  if want == "sqlite" { return "sqlite"; }
+  return want;
+}
+
+// Accept both `?` (internal) and `$n` (pg-api style) placeholders.
+fn dbmesh_sql_qmark(sql: string) -> string {
+  let out = "";
+  let i = 0;
+  while i < len(sql) {
+    let c = byte_at(sql, i);
+    if c == 36 {
+      let j = i + 1;
+      let digits = 0;
+      while j < len(sql) && byte_at(sql, j) >= 48 && byte_at(sql, j) <= 57 {
+        j = j + 1;
+        digits = digits + 1;
+      }
+      if digits > 0 {
+        out = out + "?";
+        i = j;
+      } else {
+        out = out + "$";
+        i = i + 1;
+      }
+    } else {
+      out = out + sql[i..i + 1];
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+fn dbmesh_sql_first_word(lower: string) -> string {
+  let i = 0;
+  while i < len(lower) && byte_at(lower, i) != 32 { i = i + 1; }
+  return lower[0..i];
+}
+
+fn dbmesh_sql_has_token(padded: string, name: string) -> bool {
+  if text_contains(padded, " " + name + " ") { return true; }
+  if text_contains(padded, " " + name + ",") { return true; }
+  if text_contains(padded, " " + name + ")") { return true; }
+  if text_contains(padded, " " + name + ";") { return true; }
+  return false;
+}
+
+fn dbmesh_sql_word(padded: string, word: string) -> bool {
+  return text_contains(padded, " " + word + " ");
+}
+
+fn dbmesh_sql_exec_check(cfg: SourceConfig, sql: string) -> string {
+  let trimmed = text_trim(sql);
+  if len(trimmed) == 0 { return "SQL_REQUIRED"; }
+  if text_contains(trimmed, ";") { return "SQL_MULTIPLE_STATEMENTS"; }
+  if text_contains(trimmed, "--") || text_contains(trimmed, "/*") {
+    return "SQL_COMMENTS_NOT_ALLOWED";
+  }
+  let lower = dbmesh_lower(trimmed);
+  let padded = " " + lower + " ";
+  if text_contains(padded, "lo_import") || text_contains(padded, "lo_export") ||
+     text_contains(padded, "dblink") || text_contains(padded, "pg_sleep") ||
+     text_contains(padded, "load_file") || text_contains(padded, "xp_cmdshell") ||
+     text_contains(padded, "pg_read_file") || text_contains(padded, "pg_write_file") {
+    return "SQL_FUNCTION_NOT_ALLOWED";
+  }
+  let first = dbmesh_sql_first_word(lower);
+  let is_select = first == "select" || first == "show" || first == "explain" ||
+                  first == "values";
+  let is_insert = first == "insert";
+  let is_update = first == "update";
+  let is_delete = first == "delete";
+  let is_with = first == "with";
+  if !is_select && !is_insert && !is_update && !is_delete && !is_with {
+    return "SQL_STATEMENT_NOT_ALLOWED";
+  }
+  let writes = is_insert || is_update || is_delete;
+  if is_with {
+    if dbmesh_sql_word(padded, "insert") || dbmesh_sql_word(padded, "update") ||
+       dbmesh_sql_word(padded, "delete") {
+      writes = true;
+    }
+  }
+  if writes && !cfg.sql_allow_write { return "SQL_WRITE_DISABLED"; }
+  if (is_update || is_delete) && cfg.sql_require_where {
+    if !dbmesh_sql_word(padded, "where") { return "SQL_WHERE_REQUIRED"; }
+  }
+  if len(cfg.sql_tables) > 0 {
+    let found = false;
+    let t = 0;
+    while t < len(cfg.sql_tables) {
+      if dbmesh_sql_has_token(padded, dbmesh_lower(get(ref cfg.sql_tables, t))) {
+        found = true;
+      }
+      t = t + 1;
+    }
+    if !found { return "SQL_TABLE_NOT_ALLOWED"; }
+  }
+  return "";
+}
+
+fn dbmesh_sql_params(ref doc: JsonDoc, idx: int) -> List[DbValue] {
+  let params = List[DbValue]();
+  let p = json_object_get(ref doc, idx, "params");
+  if p < 0 || json_kind(ref doc, p) != 5 { return params; }
+  let i = 0;
+  while i < json_array_len(ref doc, p) {
+    let v = json_array_at(ref doc, p, i);
+    let k = json_kind(ref doc, v);
+    if k == 0 {
+      push(ref params, db_null());
+    } else if k == 1 {
+      push(ref params, db_int(0));
+    } else if k == 2 {
+      push(ref params, db_int(1));
+    } else if k == 3 {
+      let t = json_number_text(ref doc, v);
+      if text_find(t, ".") >= 0 {
+        push(ref params, db_float(t));
+      } else {
+        push(ref params, db_int(int(t)));
+      }
+    } else if k == 4 {
+      push(ref params, db_text(json_string(ref doc, v)));
+    } else {
+      push(ref params, db_null());
+    }
+    i = i + 1;
+  }
+  return params;
+}
+
+fn dbmesh_sql_result_json(cfg: SourceConfig, ref result: DbResult) -> string {
+  let columns_json = "[";
+  let c = 0;
+  while c < db_result_column_count(ref result) {
+    if c > 0 { columns_json = columns_json + ","; }
+    columns_json = columns_json +
+        dbmesh_json_quote(db_result_column(ref result, c));
+    c = c + 1;
+  }
+  columns_json = columns_json + "]";
+  let rows_json = "[";
+  let r = 0;
+  while r < db_result_row_count(ref result) {
+    if r > 0 { rows_json = rows_json + ","; }
+    rows_json = rows_json + "[";
+    let col = 0;
+    while col < db_result_column_count(ref result) {
+      if col > 0 { rows_json = rows_json + ","; }
+      rows_json = rows_json +
+          dbmesh_value_json(db_result_value(ref result, r, col));
+      col = col + 1;
+    }
+    rows_json = rows_json + "]";
+    r = r + 1;
+  }
+  rows_json = rows_json + "]";
+  return "{\"columns\":" + columns_json + ",\"rows\":" + rows_json +
+         ",\"row_count\":" + str(db_result_row_count(ref result)) +
+         ",\"affected\":" + str(result.affected) +
+         ",\"last_id\":" + str(result.last_id) +
+         ",\"dialect\":" +
+         dbmesh_json_quote(dbmesh_sql_backend_dialect(cfg)) + "}";
+}
+
+fn dbmesh_sql_audit_detail(cfg: SourceConfig, sql: string) -> string {
+  let text = sql;
+  if len(text) > 200 { text = text[0..200]; }
+  return dbmesh_sql_backend_dialect(cfg) + ":" + text;
+}
+
+fn dbmesh_sql_db_error(ref result: DbResult) -> string {
+  let msg = db_result_error(ref result);
+  let code = "SQL_ERROR";
+  let detail = msg;
+  let status = 400;
+  let bar = text_find(msg, "|");
+  if bar > 0 {
+    code = msg[0..bar];
+    detail = msg[bar + 1..len(msg)];
+  }
+  if code == "SQL_WRITE_DISABLED" || code == "SQL_TOO_MANY_ROWS" ||
+     code == "SQL_POLICY_CONFLICT" || code == "SQL_FUNCTION_NOT_ALLOWED" {
+    status = 403;
+  }
+  return dbmesh_error_response(status, code, detail);
+}
+
+fn dbmesh_exec_sqlite(cfg: SourceConfig, sql: string, params: List[DbValue],
+                      max_affected: int) -> DbResult {
+  let db = sqlite_open(cfg.sqlite);
+  if db == 0 {
+    return dbmesh_error_result("SQL_ERROR|cannot open sqlite source");
+  }
+  let begun = sqlite_exec(db, "begin immediate");
+  if !db_result_ok(ref begun) {
+    sqlite_close(db);
+    return begun;
+  }
+  let result = sqlite_run(db, sql, params);
+  if !db_result_ok(ref result) {
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    return result;
+  }
+  if max_affected > 0 && result.affected > max_affected {
+    let ignored = sqlite_exec(db, "rollback");
+    sqlite_close(db);
+    return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
+                               str(result.affected));
+  }
+  let committed = sqlite_exec(db, "commit");
+  sqlite_close(db);
+  if !db_result_ok(ref committed) { return committed; }
+  return result;
+}
+
+fn dbmesh_exec_pg(cfg: SourceConfig, sql: string, params: List[DbValue],
+                  max_affected: int) -> DbResult {
+  match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                   cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_result("SQL_ERROR|postgres: " + error);
+    }
+    Result.Ok(socket) => {
+      let begun = pg_query(ref socket, "begin");
+      if !db_result_ok(ref begun) {
+        pg_close(socket);
+        return begun;
+      }
+      let result = pg_run(ref socket, dbmesh_pg_sql(sql), params);
+      if !db_result_ok(ref result) {
+        let ignored = pg_query(ref socket, "rollback");
+        pg_close(socket);
+        return result;
+      }
+      if max_affected > 0 && result.affected > max_affected {
+        let ignored = pg_query(ref socket, "rollback");
+        pg_close(socket);
+        return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
+                                   str(result.affected));
+      }
+      let committed = pg_query(ref socket, "commit");
+      pg_close(socket);
+      if !db_result_ok(ref committed) { return committed; }
+      return result;
+    }
+  }
+}
+
+fn dbmesh_exec_mysql(cfg: SourceConfig, sql: string, params: List[DbValue],
+                     max_affected: int) -> DbResult {
+  match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                      cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_result("SQL_ERROR|mysql: " + error);
+    }
+    Result.Ok(socket) => {
+      let begun = mysql_query(ref socket, "begin");
+      if !db_result_ok(ref begun) {
+        mysql_close(socket);
+        return begun;
+      }
+      let result = mysql_run(ref socket, sql, params);
+      if !db_result_ok(ref result) {
+        let ignored = mysql_query(ref socket, "rollback");
+        mysql_close(socket);
+        return result;
+      }
+      if max_affected > 0 && result.affected > max_affected {
+        let ignored = mysql_query(ref socket, "rollback");
+        mysql_close(socket);
+        return dbmesh_error_result("SQL_TOO_MANY_ROWS|affected " +
+                                   str(result.affected));
+      }
+      let committed = mysql_query(ref socket, "commit");
+      mysql_close(socket);
+      if !db_result_ok(ref committed) { return committed; }
+      return result;
+    }
+  }
+}
+
+fn dbmesh_exec_one(cfg: SourceConfig, sql: string, params: List[DbValue],
+                   max_affected: int) -> DbResult {
+  if cfg.kind == "postgres" {
+    return dbmesh_exec_pg(cfg, sql, params, max_affected);
+  }
+  if cfg.kind == "mysql" || cfg.kind == "mariadb" {
+    return dbmesh_exec_mysql(cfg, sql, params, max_affected);
+  }
+  return dbmesh_exec_sqlite(cfg, sql, params, max_affected);
+}
+
+fn dbmesh_sql_exec(cfg: SourceConfig, body: string) -> string {
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let target = cfg;
+  let ds_idx = json_object_get(ref doc, 0, "dataset");
+  if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
+    target = dbmesh_resolve_mount(cfg, json_string(ref doc, ds_idx));
+    if target.kind == "" {
+      return dbmesh_error_response(404, "DATASET_NOT_FOUND",
+                                   "dataset is not mounted");
+    }
+  }
+  let sql_idx = json_object_get(ref doc, 0, "sql");
+  if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
+  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
+    return dbmesh_error_response(400, "SQL_REQUIRED",
+                                 "sql (or query) is required");
+  }
+  let sql = json_string(ref doc, sql_idx);
+  let requested = dbmesh_sql_requested_dialect(target);
+  let backend = dbmesh_sql_backend_dialect(target);
+  if requested != "auto" && requested != backend {
+    return dbmesh_error_response(400, "DIALECT_MISMATCH",
+        "requested dialect " + requested + " but backend is " + backend);
+  }
+  if (target.tenant_column != "" || len(target.policy_columns) > 0) &&
+     !target.sql_bypass_policies {
+    return dbmesh_error_response(400, "SQL_POLICY_CONFLICT",
+        "SQL runs against the base table and bypasses row/column policies; " +
+        "set sql_bypass_policies=1 to allow");
+  }
+  let check = dbmesh_sql_exec_check(target, sql);
+  if check != "" {
+    return dbmesh_error_response(400, check, "statement is not allowed");
+  }
+  let params = dbmesh_sql_params(ref doc, 0);
+  let result = dbmesh_exec_one(target, dbmesh_sql_qmark(sql), params,
+                               target.sql_max_affected);
+  if !db_result_ok(ref result) { return dbmesh_sql_db_error(ref result); }
+  let ignored = dbmesh_audit_insert_cfg("provider", target, "sql-client",
+      "sql.exec", "", "", "", dbmesh_sql_audit_detail(target, sql));
+  g_metrics_query_count = g_metrics_query_count + 1;
+  g_metrics_rows = g_metrics_rows + db_result_row_count(ref result);
+  return dbmesh_json_response(200, "OK",
+      "{\"success\":true,\"data\":" +
+      dbmesh_sql_result_json(target, ref result) + "}");
+}
+
+fn dbmesh_batch_statements(ref doc: JsonDoc) -> int {
+  let s = json_object_get(ref doc, 0, "statements");
+  if s < 0 { s = json_object_get(ref doc, 0, "queries"); }
+  return s;
+}
+
+fn dbmesh_batch_sql_of(ref doc: JsonDoc, stmt: int) -> string {
+  let idx = json_object_get(ref doc, stmt, "sql");
+  if idx < 0 { idx = json_object_get(ref doc, stmt, "query"); }
+  if idx < 0 || json_kind(ref doc, idx) != 4 { return ""; }
+  return json_string(ref doc, idx);
+}
+
+fn dbmesh_batch_tx(ref doc: JsonDoc, force_tx: bool) -> bool {
+  if force_tx { return true; }
+  let idx = json_object_get(ref doc, 0, "transaction");
+  if idx >= 0 && json_kind(ref doc, idx) == 2 { return true; }
+  if idx >= 0 && json_kind(ref doc, idx) == 1 { return false; }
+  return false;
+}
+
+fn dbmesh_batch_check(cfg: SourceConfig, ref doc: JsonDoc,
+                      stmts: int) -> string {
+  let n = json_array_len(ref doc, stmts);
+  if n == 0 { return "BAD_REQUEST|statements must not be empty"; }
+  if n > cfg.sql_max_batch {
+    return "BATCH_TOO_LARGE|at most " + str(cfg.sql_max_batch) + " statements";
+  }
+  let i = 0;
+  while i < n {
+    let st = json_array_at(ref doc, stmts, i);
+    let sql = dbmesh_batch_sql_of(ref doc, st);
+    if sql == "" {
+      return "BAD_REQUEST|statement " + str(i) + " has no sql";
+    }
+    let check = dbmesh_sql_exec_check(cfg, sql);
+    if check != "" { return check + "|statement " + str(i); }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn dbmesh_batch_error(error: string) -> string {
+  let code = error;
+  let detail = error;
+  let bar = text_find(error, "|");
+  if bar > 0 {
+    code = error[0..bar];
+    detail = error[bar + 1..len(error)];
+  }
+  return dbmesh_error_response(400, code, detail);
+}
+
+fn dbmesh_batch_sqlite(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
+                       tx: bool) -> string {
+  let db = sqlite_open(cfg.sqlite);
+  if db == 0 {
+    return dbmesh_error_response(500, "SQL_ERROR", "cannot open sqlite source");
+  }
+  if tx {
+    let begun = sqlite_exec(db, "begin immediate");
+    if !db_result_ok(ref begun) {
+      sqlite_close(db);
+      return dbmesh_sql_db_error(ref begun);
+    }
+  }
+  let out = "[";
+  let n = json_array_len(ref doc, stmts);
+  let i = 0;
+  while i < n {
+    let st = json_array_at(ref doc, stmts, i);
+    let sql = dbmesh_batch_sql_of(ref doc, st);
+    let params = dbmesh_sql_params(ref doc, st);
+    let r = sqlite_run(db, dbmesh_sql_qmark(sql), params);
+    if !db_result_ok(ref r) {
+      if tx { let ignored = sqlite_exec(db, "rollback"); }
+      sqlite_close(db);
+      return dbmesh_error_response(400, "BATCH_FAILED",
+          "statement " + str(i) + ": " + db_result_error(ref r));
+    }
+    if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
+      if tx { let ignored = sqlite_exec(db, "rollback"); }
+      sqlite_close(db);
+      return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
+          "statement " + str(i));
+    }
+    if i > 0 { out = out + ","; }
+    out = out + dbmesh_sql_result_json(cfg, ref r);
+    i = i + 1;
+  }
+  if tx {
+    let committed = sqlite_exec(db, "commit");
+    if !db_result_ok(ref committed) {
+      sqlite_close(db);
+      return dbmesh_sql_db_error(ref committed);
+    }
+  }
+  sqlite_close(db);
+  let tx_json = "false";
+  if tx { tx_json = "true"; }
+  return dbmesh_json_response(200, "OK",
+      "{\"success\":true,\"transaction\":" + tx_json +
+      ",\"results\":" + out + "]}");
+}
+
+fn dbmesh_batch_pg(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
+                   tx: bool) -> string {
+  match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                   cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_response(503, "CONNECT_ERROR", "postgres: " + error);
+    }
+    Result.Ok(socket) => {
+      if tx {
+        let begun = pg_query(ref socket, "begin");
+        if !db_result_ok(ref begun) {
+          pg_close(socket);
+          return dbmesh_sql_db_error(ref begun);
+        }
+      }
+      let out = "[";
+      let n = json_array_len(ref doc, stmts);
+      let i = 0;
+      while i < n {
+        let st = json_array_at(ref doc, stmts, i);
+        let sql = dbmesh_batch_sql_of(ref doc, st);
+        let params = dbmesh_sql_params(ref doc, st);
+        let r = pg_run(ref socket, dbmesh_pg_sql(dbmesh_sql_qmark(sql)),
+                       params);
+        if !db_result_ok(ref r) {
+          if tx { let ignored = pg_query(ref socket, "rollback"); }
+          pg_close(socket);
+          return dbmesh_error_response(400, "BATCH_FAILED",
+              "statement " + str(i) + ": " + db_result_error(ref r));
+        }
+        if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
+          if tx { let ignored = pg_query(ref socket, "rollback"); }
+          pg_close(socket);
+          return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
+              "statement " + str(i));
+        }
+        if i > 0 { out = out + ","; }
+        out = out + dbmesh_sql_result_json(cfg, ref r);
+        i = i + 1;
+      }
+      if tx {
+        let committed = pg_query(ref socket, "commit");
+        if !db_result_ok(ref committed) {
+          pg_close(socket);
+          return dbmesh_sql_db_error(ref committed);
+        }
+      }
+      pg_close(socket);
+      let tx_json = "false";
+      if tx { tx_json = "true"; }
+      return dbmesh_json_response(200, "OK",
+          "{\"success\":true,\"transaction\":" + tx_json +
+          ",\"results\":" + out + "]}");
+    }
+  }
+}
+
+fn dbmesh_batch_mysql(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
+                      tx: bool) -> string {
+  match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                      cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_response(503, "CONNECT_ERROR", "mysql: " + error);
+    }
+    Result.Ok(socket) => {
+      if tx {
+        let begun = mysql_query(ref socket, "begin");
+        if !db_result_ok(ref begun) {
+          mysql_close(socket);
+          return dbmesh_sql_db_error(ref begun);
+        }
+      }
+      let out = "[";
+      let n = json_array_len(ref doc, stmts);
+      let i = 0;
+      while i < n {
+        let st = json_array_at(ref doc, stmts, i);
+        let sql = dbmesh_batch_sql_of(ref doc, st);
+        let params = dbmesh_sql_params(ref doc, st);
+        let r = mysql_run(ref socket, dbmesh_sql_qmark(sql), params);
+        if !db_result_ok(ref r) {
+          if tx { let ignored = mysql_query(ref socket, "rollback"); }
+          mysql_close(socket);
+          return dbmesh_error_response(400, "BATCH_FAILED",
+              "statement " + str(i) + ": " + db_result_error(ref r));
+        }
+        if cfg.sql_max_affected > 0 && r.affected > cfg.sql_max_affected {
+          if tx { let ignored = mysql_query(ref socket, "rollback"); }
+          mysql_close(socket);
+          return dbmesh_error_response(400, "SQL_TOO_MANY_ROWS",
+              "statement " + str(i));
+        }
+        if i > 0 { out = out + ","; }
+        out = out + dbmesh_sql_result_json(cfg, ref r);
+        i = i + 1;
+      }
+      if tx {
+        let committed = mysql_query(ref socket, "commit");
+        if !db_result_ok(ref committed) {
+          mysql_close(socket);
+          return dbmesh_sql_db_error(ref committed);
+        }
+      }
+      mysql_close(socket);
+      let tx_json = "false";
+      if tx { tx_json = "true"; }
+      return dbmesh_json_response(200, "OK",
+          "{\"success\":true,\"transaction\":" + tx_json +
+          ",\"results\":" + out + "]}");
+    }
+  }
+}
+
+fn dbmesh_batch_run(cfg: SourceConfig, body: string, force_tx: bool) -> string {
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let target = cfg;
+  let ds_idx = json_object_get(ref doc, 0, "dataset");
+  if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
+    target = dbmesh_resolve_mount(cfg, json_string(ref doc, ds_idx));
+    if target.kind == "" {
+      return dbmesh_error_response(404, "DATASET_NOT_FOUND",
+                                   "dataset is not mounted");
+    }
+  }
+  let stmts = dbmesh_batch_statements(ref doc);
+  if stmts < 0 || json_kind(ref doc, stmts) != 5 {
+    return dbmesh_error_response(400, "BAD_REQUEST",
+                                 "statements must be an array");
+  }
+  let check = dbmesh_batch_check(target, ref doc, stmts);
+  if check != "" { return dbmesh_batch_error(check); }
+  let tx = dbmesh_batch_tx(ref doc, force_tx);
+  let tx_text = "0";
+  if tx { tx_text = "1"; }
+  let ignored = dbmesh_audit_insert_cfg("provider", target, "sql-client",
+      "sql.batch", "", "", "",
+      "n=" + str(json_array_len(ref doc, stmts)) + " tx=" + tx_text);
+  g_metrics_query_count = g_metrics_query_count + 1;
+  if target.kind == "postgres" {
+    return dbmesh_batch_pg(target, ref doc, stmts, tx);
+  }
+  if target.kind == "mysql" || target.kind == "mariadb" {
+    return dbmesh_batch_mysql(target, ref doc, stmts, tx);
+  }
+  return dbmesh_batch_sqlite(target, ref doc, stmts, tx);
+}
+
+fn dbmesh_session_is_dead(id: string) -> bool {
+  let i = 0;
+  while i < len(g_sess_dead) {
+    if get(ref g_sess_dead, i) == id { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn dbmesh_session_find(id: string, ttl_ms: int) -> int {
+  if dbmesh_session_is_dead(id) { return -1; }
+  let now = dbmesh_wall_ms();
+  let i = 0;
+  while i < len(g_sess_ids) {
+    if get(ref g_sess_ids, i) == id {
+      if now - get(ref g_sess_ts, i) > ttl_ms { return -2; }
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn dbmesh_session_live_count(ttl_ms: int) -> int {
+  let now = dbmesh_wall_ms();
+  let n = 0;
+  let i = 0;
+  while i < len(g_sess_ids) {
+    let id = get(ref g_sess_ids, i);
+    if !dbmesh_session_is_dead(id) && now - get(ref g_sess_ts, i) <= ttl_ms {
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  return n;
+}
+
+fn dbmesh_session_pending_count(id: string) -> int {
+  let n = 0;
+  let i = 0;
+  while i < len(g_pend_ids) {
+    if get(ref g_pend_ids, i) == id { n = n + 1; }
+    i = i + 1;
+  }
+  return n;
+}
+
+fn dbmesh_session_open(cfg: SourceConfig) -> string {
+  if dbmesh_session_live_count(cfg.sql_session_ttl_ms) >= 1000 {
+    return dbmesh_error_response(503, "SESSION_LIMIT",
+                                 "too many open sessions");
+  }
+  g_sess_seq = g_sess_seq + 1;
+  let now = dbmesh_wall_ms();
+  let id = "sess-" + str(now) + "-" + str(g_sess_seq);
+  push(ref g_sess_ids, id);
+  push(ref g_sess_ts, now);
+  return dbmesh_json_response(200, "OK",
+      "{\"session_id\":" + dbmesh_json_quote(id) +
+      ",\"expires_in_ms\":" + str(cfg.sql_session_ttl_ms) + "}");
+}
+
+fn dbmesh_session_statement(body: string) -> string {
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let sql_idx = json_object_get(ref doc, 0, "sql");
+  if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
+  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 { return ""; }
+  return body;
+}
+
+fn dbmesh_session_query(cfg: SourceConfig, id: string, body: string) -> string {
+  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
+  if idx < 0 {
+    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
+                                 "session not found or expired");
+  }
+  let stmt = dbmesh_session_statement(body);
+  if stmt == "" {
+    return dbmesh_error_response(400, "SQL_REQUIRED",
+                                 "sql (or query) is required");
+  }
+  let queued = dbmesh_session_pending_count(id);
+  if queued >= cfg.sql_max_batch {
+    return dbmesh_error_response(400, "BATCH_TOO_LARGE",
+        "session holds at most " + str(cfg.sql_max_batch) + " statements");
+  }
+  push(ref g_pend_ids, id);
+  push(ref g_pend_stmts, stmt);
+  return dbmesh_json_response(200, "OK",
+      "{\"session_id\":" + dbmesh_json_quote(id) +
+      ",\"queued\":" + str(queued + 1) + "}");
+}
+
+fn dbmesh_session_commit(cfg: SourceConfig, id: string) -> string {
+  let idx = dbmesh_session_find(id, cfg.sql_session_ttl_ms);
+  if idx < 0 {
+    return dbmesh_error_response(404, "SESSION_NOT_FOUND",
+                                 "session not found or expired");
+  }
+  let stmts = "[";
+  let n = 0;
+  let i = 0;
+  while i < len(g_pend_ids) {
+    if get(ref g_pend_ids, i) == id {
+      if n > 0 { stmts = stmts + ","; }
+      stmts = stmts + get(ref g_pend_stmts, i);
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  stmts = stmts + "]";
+  push(ref g_sess_dead, id);
+  if n == 0 {
+    return dbmesh_error_response(400, "BAD_REQUEST",
+                                 "session has no statements");
+  }
+  let wrapped = "{\"statements\":" + stmts + ",\"transaction\":true}";
+  return dbmesh_batch_run(cfg, wrapped, true);
+}
+
+fn dbmesh_session_delete(id: string) -> string {
+  push(ref g_sess_dead, id);
+  return dbmesh_json_response(200, "OK",
+      "{\"session_id\":" + dbmesh_json_quote(id) +
+      ",\"rolled_back\":true}");
+}
+
+fn dbmesh_session_id(path: string) -> string {
+  let prefix = "/v1/transaction/sessions/";
+  if !text_starts_with(path, prefix) { return ""; }
+  let rest = path[len(prefix)..len(path)];
+  let slash = text_find(rest, "/");
+  if slash < 0 { return rest; }
+  return rest[0..slash];
+}
+
+fn dbmesh_session_op(path: string) -> string {
+  let prefix = "/v1/transaction/sessions/";
+  if !text_starts_with(path, prefix) { return ""; }
+  let rest = path[len(prefix)..len(path)];
+  let slash = text_find(rest, "/");
+  if slash < 0 { return ""; }
+  return rest[slash + 1..len(rest)];
+}
+
+fn dbmesh_html_response(status: int, body: string) -> string {
+  let headers = List[string]();
+  http_header_add(ref headers, "Cache-Control", "no-store");
+  return http_response_headers(status, "OK", "text/html; charset=utf-8",
+                               headers, body, false);
+}
+
+fn dbmesh_openapi_json() -> string {
+  let paths = "{"
+    + "\"/v1/health\":{\"get\":{\"summary\":\"Health\"}},"
+    + "\"/health\":{\"get\":{\"summary\":\"Health alias\"}},"
+    + "\"/v1/manifest\":{\"get\":{\"summary\":\"Signed manifest\"}},"
+    + "\"/v1/query\":{\"post\":{\"summary\":\"Structured read query\"}},"
+    + "\"/v1/sql\":{\"post\":{\"summary\":\"Restricted read-only SQL\"}},"
+    + "\"/v1/exec\":{\"post\":{\"summary\":\"Parameterized SQL (read/write)\"}},"
+    + "\"/v1/batch\":{\"post\":{\"summary\":\"Batch statements\"}},"
+    + "\"/v1/transaction\":{\"post\":{\"summary\":\"Transactional batch\"}},"
+    + "\"/v1/transaction/sessions\":{\"post\":{\"summary\":\"Open a deferred session\"}},"
+    + "\"/v1/transaction/sessions/{id}/query\":{\"post\":{\"summary\":\"Queue a statement\"}},"
+    + "\"/v1/transaction/sessions/{id}/commit\":{\"post\":{\"summary\":\"Commit a session\"}},"
+    + "\"/v1/transaction/sessions/{id}\":{\"delete\":{\"summary\":\"Rollback a session\"}},"
+    + "\"/v1/datasets\":{\"get\":{\"summary\":\"Mounted datasets\"}},"
+    + "\"/v1/datasets/{dataset}/sql\":{\"post\":{\"summary\":\"Restricted SQL on a dataset\"}},"
+    + "\"/v1/datasets/{dataset}/exec\":{\"post\":{\"summary\":\"SQL on a mounted dataset\"}},"
+    + "\"/v1/datasets/{dataset}/batch\":{\"post\":{\"summary\":\"Batch on a mounted dataset\"}},"
+    + "\"/v1/datasets/{dataset}/transaction\":{\"post\":{\"summary\":\"Transaction on a mounted dataset\"}},"
+    + "\"/v1/operations\":{\"post\":{\"summary\":\"Central-first operations\"}},"
+    + "\"/v1/offline-grants\":{\"post\":{\"summary\":\"Issue an offline grant\"}},"
+    + "\"/v1/outbox\":{\"post\":{\"summary\":\"Ingest offline events\"}},"
+    + "\"/v1/audit\":{\"get\":{\"summary\":\"Audit entries\"}},"
+    + "\"/v1/metrics\":{\"get\":{\"summary\":\"Metrics\"}},"
+    + "\"/pg/v1/query\":{\"post\":{\"summary\":\"pg-api compatible SQL\"}}"
+    + "}";
+  return "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"DBMesh\"," +
+         "\"version\":\"0.1.0\"},\"paths\":" + paths + "}";
+}
+
+fn dbmesh_docs_html() -> string {
+  return "<!doctype html><html><head><title>DBMesh API</title></head><body>" +
+    "<h1>DBMesh API</h1>" +
+    "<p><a href='/openapi.json'>OpenAPI 3.0 JSON</a></p>" +
+    "<p>SQL: /v1/sql, /v1/exec, /v1/batch, /v1/transaction, " +
+    "/v1/transaction/sessions.</p>" +
+    "<p>Datasets: /v1/manifest, /v1/query, /v1/operations, " +
+    "/v1/offline-grants, /v1/outbox, /v1/audit, /v1/metrics.</p>" +
+    "</body></html>";
+}
+
+fn dbmesh_datasets_json(cfg: SourceConfig) -> string {
+  let out = "{\"datasets\":[{\"name\":" + dbmesh_json_quote(cfg.dataset) +
+            ",\"kind\":" + dbmesh_json_quote(cfg.kind) +
+            ",\"primary\":true}";
+  let i = 0;
+  while i < len(cfg.mounts) {
+    let parts = text_split_all(get(ref cfg.mounts, i), "|");
+    if len(parts) >= 3 {
+      out = out + ",{\"name\":" + dbmesh_json_quote(get(ref parts, 0)) +
+            ",\"kind\":" + dbmesh_json_quote(get(ref parts, 1)) +
+            ",\"primary\":false}";
+    }
+    i = i + 1;
+  }
+  return out + "]}";
+}
+
+fn dbmesh_dataset_sql_name(path: string) -> string {
+  let prefix = "/v1/datasets/";
+  if !text_starts_with(path, prefix) { return ""; }
+  let rest = path[len(prefix)..len(path)];
+  let slash = text_find(rest, "/");
+  if slash <= 0 { return ""; }
+  return rest[0..slash];
+}
+
+fn dbmesh_dataset_sql_op(path: string) -> string {
+  let prefix = "/v1/datasets/";
+  if !text_starts_with(path, prefix) { return ""; }
+  let rest = path[len(prefix)..len(path)];
+  let slash = text_find(rest, "/");
+  if slash <= 0 { return ""; }
+  return rest[slash + 1..len(rest)];
+}
+
 fn main() {
   let argv = args();
   if len(argv) < 1 {
