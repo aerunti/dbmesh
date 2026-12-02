@@ -64,6 +64,8 @@
   provider and `offline.start`/`offline.end` on the consumer, stored in
   `dbmesh_audit`, exposed by `/v1/audit`, `audit` and `audit-status`, with
   structured audit log lines;
+- `POST /v1/sql` read-only SQL over the published view, with single-statement,
+  table allowlist, DDL/DML/function/comment refusal and a `sql_max_rows` cap;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -215,7 +217,10 @@
   values, tampered limit and `used_value` accounting;
 - `tests/audit-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — issuance audit and
   `/v1/audit`, `grant.used`, `grant.rejected`, audit log lines, consumer
-  start/end markers, active grant status and the audit listing.
+  start/end markers, active grant status and the audit listing;
+- `tests/sql-view-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — valid SELECT
+  with literals/order/limit, clamps, anonymous rejection and refusal of
+  DELETE, internal tables, multiple statements, functions and joins.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -248,6 +253,7 @@ pwsh -File tests/alerts-e2e.ps1             => ok
 pwsh -File tests/local-write-e2e.ps1        => ok
 pwsh -File tests/grant-value-e2e.ps1        => ok
 pwsh -File tests/audit-e2e.ps1              => ok
+pwsh -File tests/sql-view-e2e.ps1           => ok
 ```
 
 ### Linux
@@ -276,6 +282,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Read-only SQL
+
+```text
+bash tests/sql-view-e2e.sh sqlite   => ok (sqlite sql-view)
+bash tests/sql-view-e2e.sh postgres => ok (postgres sql-view)
+bash tests/sql-view-e2e.sh mysql    => ok (mysql sql-view)
+pwsh -File tests/sql-view-e2e.ps1   => ok
+```
+
+`POST /v1/sql` accepts one SELECT over the configured published table/view,
+with string literals, WHERE/ORDER BY and a clamped limit. Multiple statements,
+DDL/DML, comments, functions, joins, subqueries, quoted identifiers and other
+tables are refused before execution.
 
 ### Contingency audit
 
@@ -472,7 +492,6 @@ bash tests/mariadb-e2e.sh
 ### DBMesh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
-- read-only SQL over published views (FR-11/FR-13);
 
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;

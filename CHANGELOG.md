@@ -62,4 +62,6 @@ First executable DBMesh release.
 - contingency audit: grant issuance/use/rejection on the provider, offline
   start/end markers on the consumer, `GET /v1/audit`, `audit`, `audit-status`
   and structured audit log lines;
+- restricted read-only SQL endpoint (`POST /v1/sql`) over the published view,
+  with single-statement/table allowlist, DDL/function refusal and a row cap;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

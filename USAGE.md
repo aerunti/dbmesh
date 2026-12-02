@@ -44,6 +44,7 @@ registry and daemon.
 | `alert_outbox_needs_review` | `0` | alert when needs-review events reach this count |
 | `alert_lag` | `0` | alert when feed lag exceeds this value |
 | `alert_feed_expiry_seconds` | `0` | alert when the last sync is older than this |
+| `sql_max_rows` | `1000` | row cap for `/v1/sql` |
 | `expose_column` | empty | published column allowlist; repeatable |
 | `tenant_column` | empty | row-filter column |
 | `tenant_value` | empty | row-filter value for this provider |
@@ -410,6 +411,25 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
 
 Published columns and the operators `eq`, `ne`, `gt`, `gte`, `lt`, `lte`; there
 is no arbitrary SQL.
+
+### 3.4.1 Read-only SQL over the published view
+
+```sh
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  -d '{"sql":"select id, name from items where id >= 1 order by id","limit":10}' \
+  http://127.0.0.1:18585/v1/sql
+```
+
+The endpoint accepts one `SELECT` statement over the published table/view only:
+
+- no multiple statements, comments, joins, unions, subqueries or functions
+  (parentheses are refused);
+- exactly one `FROM`, and its table must be the configured `table`/`dataset`;
+- quoted identifiers are refused; single-quoted string literals are allowed;
+- `limit` is clamped to `sql_max_rows` (default 1000);
+- errors: `SQL_ONLY_SELECT`, `SQL_MULTIPLE_STATEMENTS`,
+  `SQL_FUNCTIONS_NOT_ALLOWED`, `SQL_STATEMENT_NOT_ALLOWED`,
+  `SQL_TABLE_NOT_ALLOWED`, `SQL_ONE_FROM_REQUIRED`.
 
 ### 3.5 Central-first operations
 

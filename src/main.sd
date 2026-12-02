@@ -138,6 +138,7 @@ struct SourceConfig {
   alert_outbox_needs_review: int;
   alert_lag: int;
   alert_feed_expiry_seconds: int;
+  sql_max_rows: int;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -195,7 +196,7 @@ fn dbmesh_config_default() -> SourceConfig {
                         tenant_column: "", tenant_value: "",
                         alert_outbox_pending: 0, alert_outbox_dead: 0,
                         alert_outbox_needs_review: 0, alert_lag: 0,
-                        alert_feed_expiry_seconds: 0,
+                        alert_feed_expiry_seconds: 0, sql_max_rows: 1000,
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -278,6 +279,7 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "alert_feed_expiry_seconds" {
     cfg.alert_feed_expiry_seconds = int(value);
   }
+  else if key == "sql_max_rows" { cfg.sql_max_rows = int(value); }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
   else if key == "outbox_lease_ms" { cfg.outbox_lease_ms = int(value); }
@@ -757,6 +759,7 @@ fn dbmesh_route_label(method: string, path: string) -> string {
     if len(parts) >= 5 { return get(ref parts, 4); }
   }
   if path == "/v1/query" { return "query"; }
+  if path == "/v1/sql" { return "sql"; }
   if path == "/v1/operations" { return "operations"; }
   if path == "/v1/offline-grants" { return "offline_grants"; }
   if path == "/v1/outbox" { return "outbox"; }
@@ -4020,6 +4023,150 @@ fn dbmesh_discovery(cfg: SourceConfig) -> string {
 }
 
 // --------------------------------------------------------------- provider API
+fn dbmesh_lower(text: string) -> string {
+  let out = "";
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c >= 65 && c <= 90 {
+      let b = dbmesh_one_byte(c + 32);
+      out = out + string_from_bytes(b, 1);
+    } else {
+      out = out + text[i..i + 1];
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn dbmesh_one_byte(value: int) -> bytes {
+  let b = buffer(1);
+  b[0] = value;
+  return b;
+}
+
+fn dbmesh_count_occurrences(text: string, needle: string) -> int {
+  let count = 0;
+  let at = 0;
+  while at <= len(text) - len(needle) {
+    if text[at..at + len(needle)] == needle { count = count + 1; }
+    at = at + 1;
+  }
+  return count;
+}
+
+fn dbmesh_sql_check(cfg: SourceConfig, sql: string) -> string {
+  let trimmed = text_trim(sql);
+  if len(trimmed) == 0 { return "SQL_REQUIRED"; }
+  if text_contains(trimmed, ";") { return "SQL_MULTIPLE_STATEMENTS"; }
+  if text_contains(trimmed, "--") || text_contains(trimmed, "/*") {
+    return "SQL_COMMENTS_NOT_ALLOWED";
+  }
+  if text_contains(trimmed, "(") || text_contains(trimmed, ")") {
+    return "SQL_FUNCTIONS_NOT_ALLOWED";
+  }
+  if text_contains(trimmed, "\"") || text_contains(trimmed, "`") {
+    return "SQL_QUOTED_IDENTIFIERS_NOT_ALLOWED";
+  }
+  let lower = dbmesh_lower(trimmed);
+  if !text_starts_with(lower, "select ") { return "SQL_ONLY_SELECT"; }
+  let padded = " " + lower + " ";
+  let probe = padded;
+  if text_contains(probe, " insert ") || text_contains(probe, " update ") ||
+     text_contains(probe, " delete ") || text_contains(probe, " drop ") ||
+     text_contains(probe, " alter ") || text_contains(probe, " create ") ||
+     text_contains(probe, " replace ") || text_contains(probe, " truncate ") ||
+     text_contains(probe, " attach ") || text_contains(probe, " detach ") ||
+     text_contains(probe, " pragma ") || text_contains(probe, " vacuum ") ||
+     text_contains(probe, " reindex ") || text_contains(probe, " grant ") ||
+     text_contains(probe, " revoke ") || text_contains(probe, " copy ") ||
+     text_contains(probe, " call ") || text_contains(probe, " exec ") ||
+     text_contains(probe, " execute ") || text_contains(probe, " into ") ||
+     text_contains(probe, " lock ") || text_contains(probe, " merge ") ||
+     text_contains(probe, " begin ") || text_contains(probe, " commit ") ||
+     text_contains(probe, " rollback ") || text_contains(probe, " union ") ||
+     text_contains(probe, " intersect ") || text_contains(probe, " except ") ||
+     text_contains(probe, " join ") {
+    return "SQL_STATEMENT_NOT_ALLOWED";
+  }
+  if dbmesh_count_occurrences(lower, " from ") != 1 {
+    return "SQL_ONE_FROM_REQUIRED";
+  }
+  let at = text_find(lower, " from ");
+  let start = at + 6;
+  while start < len(lower) && byte_at(lower, start) == 32 { start = start + 1; }
+  let end = start;
+  while end < len(lower) && byte_at(lower, end) != 32 { end = end + 1; }
+  let table = lower[start..end];
+  let allowed = cfg.table;
+  if allowed == "" { allowed = cfg.dataset; }
+  if table != dbmesh_lower(allowed) { return "SQL_TABLE_NOT_ALLOWED"; }
+  return "";
+}
+
+fn dbmesh_sql_query(cfg: SourceConfig, body: string) -> string {
+  if !dbmesh_schema_valid(cfg) {
+    return dbmesh_error_response(500, "CONFIG", "invalid schema");
+  }
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let sql_idx = json_object_get(ref doc, 0, "sql");
+  if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
+    return dbmesh_error_response(400, "SQL_REQUIRED", "sql is required");
+  }
+  let sql = json_string(ref doc, sql_idx);
+  let error = dbmesh_sql_check(cfg, sql);
+  if error != "" {
+    return dbmesh_error_response(400, error, "statement is not allowed");
+  }
+  let limit = 100;
+  let limit_idx = json_object_get(ref doc, 0, "limit");
+  if limit_idx >= 0 && json_kind(ref doc, limit_idx) == 3 {
+    limit = json_int(ref doc, limit_idx);
+  }
+  if limit < 1 { limit = 1; }
+  if cfg.sql_max_rows > 0 && limit > cfg.sql_max_rows {
+    limit = cfg.sql_max_rows;
+  }
+  let trimmed = text_trim(sql);
+  let final_sql = "select * from (" + trimmed + ") dbmesh_sql limit " +
+                  str(limit);
+  let empty = List[DbValue]();
+  let rows = dbmesh_source_query(cfg, final_sql, empty);
+  if !db_result_ok(ref rows) {
+    return dbmesh_error_response(400, "SQL_ERROR", db_result_error(ref rows));
+  }
+  let columns_json = "[";
+  let cc = 0;
+  while cc < db_result_column_count(ref rows) {
+    if cc > 0 { columns_json = columns_json + ","; }
+    columns_json = columns_json +
+        dbmesh_json_quote(db_result_column(ref rows, cc));
+    cc = cc + 1;
+  }
+  columns_json = columns_json + "]";
+  let out = "{\"dataset\":" + dbmesh_json_quote(cfg.dataset) +
+            ",\"columns\":" + columns_json + ",\"rows\":[";
+  let r = 0;
+  while r < db_result_row_count(ref rows) {
+    if r > 0 { out = out + ","; }
+    out = out + "[";
+    let c = 0;
+    while c < db_result_column_count(ref rows) {
+      if c > 0 { out = out + ","; }
+      out = out + dbmesh_value_json(db_result_value(ref rows, r, c));
+      c = c + 1;
+    }
+    out = out + "]";
+    r = r + 1;
+  }
+  out = out + "],\"row_count\":" + str(db_result_row_count(ref rows)) +
+        ",\"limit\":" + str(limit) + "}";
+  g_metrics_query_count = g_metrics_query_count + 1;
+  g_metrics_rows = g_metrics_rows + db_result_row_count(ref rows);
+  return dbmesh_json_response(200, "OK", out);
+}
+
 fn dbmesh_audit_entries(cfg: SourceConfig, limit: int) -> string {
   let params = List[DbValue]();
   push(ref params, db_int(limit));
@@ -4265,6 +4412,12 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_query(cfg, request.body);
+    }
+  } else if request.method == "POST" && path == "/v1/sql" {
+    if !dbmesh_read_authorized(cfg, request.headers) {
+      response = dbmesh_unauthorized();
+    } else {
+      response = dbmesh_sql_query(cfg, request.body);
     }
   } else if request.method == "POST" && path == "/v1/outbox" {
     if !dbmesh_authenticated(cfg, request.headers) {

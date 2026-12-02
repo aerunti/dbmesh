@@ -1477,7 +1477,10 @@ Offline grants carry `max_value` and `max_total_value`; ingestion enforces them
 against the event payload value, with provider-level caps on issued grants.
 Contingency audit records `grant.issued`, `grant.used`, `grant.rejected` and the
 consumer `offline.start`/`offline.end` markers in `dbmesh_audit`, exposed by
-`GET /v1/audit`, `audit` and `audit-status`, with structured audit log lines. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+`GET /v1/audit`, `audit` and `audit-status`, with structured audit log lines.
+`POST /v1/sql` executes one read-only SELECT over the published view only,
+refusing multiple statements, DDL/DML, comments, joins, subqueries, functions
+and quoted identifiers, and clamps rows to `sql_max_rows`. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.
