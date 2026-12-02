@@ -71,4 +71,7 @@ First executable DBMesh release.
 - non-materialized snapshot pages: rows are streamed per chunk while an
   incremental SHA-256 (`seed-libs/crypto`) hashes the body, with the checksum
   appended at the end and the same `page_max_bytes` refusal;
+- domain handler beyond CRUD: `item.adjust` applies a signed price delta with
+  idempotency, `expected_version`, `NEGATIVE_PRICE`, audit and offline/local
+  support;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

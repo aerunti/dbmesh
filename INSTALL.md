@@ -135,8 +135,8 @@ The E2E suites expect local servers:
 
 | Test | Server |
 |---|---|
-| `postgres-e2e.sh`, `postgres-ops-e2e.sh`, `postgres-sink-e2e.sh` | PostgreSQL on `127.0.0.1:5432`, user `seed`, password `seed`, database `seed` |
-| `mysql-e2e.sh`, `mysql-ops-e2e.sh`, `mysql-sink-e2e.sh` | MySQL on `127.0.0.1:3307` |
+| `postgres-e2e.sh`, `postgres-ops-e2e.sh`, `postgres-sink-e2e.sh`, `item-adjust-e2e.sh postgres` | PostgreSQL on `127.0.0.1:5432`, user `seed`, password `seed`, database `seed` |
+| `mysql-e2e.sh`, `mysql-ops-e2e.sh`, `mysql-sink-e2e.sh`, `item-adjust-e2e.sh mysql` | MySQL on `127.0.0.1:3307` |
 | `mariadb-e2e.sh` | MariaDB 11 on `127.0.0.1:3308` |
 | `cdc-e2e.sh postgres|mysql` | the servers above |
 | `generic-cdc-e2e.sh`, `generic-write-e2e.sh`, `manifest-signature-e2e.sh`, `public-read-e2e.sh` (postgres/mysql) | the servers above |

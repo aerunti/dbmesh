@@ -26,7 +26,7 @@ published datasets with a declared schema and declared operations.
 | Policies | per-dataset column allowlist and tenant row filter on every read path |
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
-| Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
+| Writes | `POST /v1/operations` central-first, idempotent, `expected_version`; `item.*` and `<dataset>.create/update/delete`, plus the `item.adjust` price handler |
 | Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, per-event/total value limits, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired`/`needs_review` |
 | Local write | record change + outbox enqueue in one SQLite transaction, with replay/conflict semantics |
 | Audit | grant issuance/use, rejections and offline start/end markers in `dbmesh_audit`; `/v1/audit` and `audit-status` |
@@ -241,6 +241,9 @@ bash tests/rate-limit-cors-e2e.sh /path/to/seedc
 bash tests/daemon-e2e.sh /path/to/seedc
 bash tests/edge-placement-e2e.sh /path/to/seedc
 bash tests/ed25519-e2e.sh /path/to/seedc
+bash tests/item-adjust-e2e.sh sqlite /path/to/seedc
+bash tests/item-adjust-e2e.sh postgres /path/to/seedc
+bash tests/item-adjust-e2e.sh mysql /path/to/seedc
 ```
 
 Windows:
@@ -272,8 +275,9 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
 
 ## Known limitations
 
-- The `items` dataset has `item.create/update/delete`; generic datasets use
-  `<dataset>.create/update/delete`. Other domain handlers do not exist.
+- The `items` dataset has `item.create/update/delete` and the domain handler
+  `item.adjust` (signed price delta); generic datasets use
+  `<dataset>.create/update/delete`. Other bespoke handlers require a new scope.
 - Writable generic datasets require `write_mode=central-first` and `id` (int64)
   and `version` (int64) columns; the payload carries the remaining columns.
 - Generic datasets are read-only unless `write_mode=central-first` is set.

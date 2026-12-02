@@ -31,6 +31,7 @@ explicitly out of scope.
 | SHA-256 checksum on snapshot/change batches, consumer verification | delivered |
 | CDC change feed with native triggers | delivered per published table (`items` and generic datasets) |
 | Central-first operations, idempotency and `expected_version` | delivered for `items` and generic datasets (`<dataset>.create/update/delete`) |
+| Domain handler beyond CRUD (`item.adjust` signed price delta) | delivered |
 | HMAC-SHA256/Ed25519 offline grants, allowlist, validity and limit | delivered for `items` and generic datasets |
 | Outbox with lease, retry, backoff and dead-letter | delivered |
 | Per-event signature | delivered |
@@ -92,8 +93,8 @@ column=version|int64
 
 ## Out of scope for 0.1
 
-- Domain handlers beyond create/update/delete: `items` uses
-  `item.create/update/delete` and generic datasets use `<dataset>.*`.
+- Additional bespoke domain handlers beyond `item.*` (`create/update/delete/adjust`)
+  and `<dataset>.create/update/delete`; new handlers require a scope decision.
 - Sharding, rebalancing and global 2PC.
 - Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
 - Federation subqueries and arbitrary SQL (joins are an equi-join chain on one
@@ -108,8 +109,9 @@ column=version|int64
   `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
   `alerts-e2e.sh`, `local-write-e2e.sh`, `grant-value-e2e.sh` and
   `audit-e2e.sh`, `sql-view-e2e.sh`, `oidc-jwks-url-e2e.sh` and
-  `federation-multi-e2e.sh` and `snapshot-stream-e2e.sh` green on Linux
-  (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on Windows.
+  `federation-multi-e2e.sh`, `snapshot-stream-e2e.sh` and `item-adjust-e2e.sh`
+  green on Linux (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites
+  on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
 

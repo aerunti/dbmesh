@@ -75,6 +75,8 @@
 - provider sources and consumer sinks on SQLite, PostgreSQL, MySQL and MariaDB;
 - central-first operations with idempotency (`POST /v1/operations`) on all
   sources, backed by a transactional idempotency table;
+- domain handler `item.adjust` (signed price delta) with idempotency,
+  `expected_version`, `NEGATIVE_PRICE`, audit and offline/local-write support;
 - generic dataset operations `<dataset>.create/update/delete`, with
   `expected_version` and server-assigned versions;
 - offline grants signed with HMAC-SHA256 or Ed25519 (`POST /v1/offline-grants`)
@@ -292,6 +294,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Domain handler `item.adjust`
+
+```text
+bash tests/item-adjust-e2e.sh sqlite   => ok (sqlite item-adjust)
+bash tests/item-adjust-e2e.sh postgres => ok (postgres item-adjust)
+bash tests/item-adjust-e2e.sh mysql    => ok (mysql item-adjust)
+pwsh -File tests/item-adjust-e2e.ps1   => ok
+```
+
+`POST /v1/operations` with `type=item.adjust` applies a signed decimal delta to
+the price, under the same idempotency and `expected_version` rules as CRUD. A
+negative result is refused, the confirmation writes `operation.adjust`, and the
+consumer `local-write` path understands the handler.
 
 ### Non-materialized snapshots
 
@@ -537,7 +553,7 @@ bash tests/mariadb-e2e.sh
 
 ### DBMesh
 
-- domain handlers beyond `item.*`/`<dataset>.*`;
+- additional bespoke domain handlers beyond `item.*`/`<dataset>.*`;
 
 - federation subqueries and arbitrary SQL (joins are an equi-join chain);
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;

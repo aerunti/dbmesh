@@ -67,6 +67,7 @@ struct OperationInput {
   id: int;
   name: string;
   price: string;
+  delta: string;
   has_expected: bool;
   expected_version: int;
 }
@@ -1778,7 +1779,7 @@ fn dbmesh_generic_op_kind(cfg: SourceConfig, op_type: string) -> string {
 fn dbmesh_operation_parse_generic(cfg: SourceConfig,
                                   body: string) -> OperationInput {
   let empty = OperationInput { ok: false, error: "", operation_id: "",
-      op_type: "", id: 0, name: "", price: "", has_expected: false,
+      op_type: "", id: 0, name: "", price: "", delta: "", has_expected: false,
       expected_version: 0 };
   let doc = json_new();
   json_parse_into(ref doc, body);
@@ -1822,7 +1823,7 @@ fn dbmesh_operation_parse_generic(cfg: SourceConfig,
   }
   return OperationInput { ok: true, error: "",
       operation_id: json_string(ref doc, op_idx), op_type: op_type,
-      id: json_int(ref doc, id_idx), name: "", price: "",
+      id: json_int(ref doc, id_idx), name: "", price: "", delta: "",
       has_expected: has_expected, expected_version: expected };
 }
 
@@ -2273,7 +2274,7 @@ fn dbmesh_operation_parse(body: string) -> OperationInput {
   if op_idx < 0 || type_idx < 0 || payload_idx < 0 {
     return OperationInput { ok: false,
         error: "BAD_REQUEST|operation_id, type and payload are required",
-        operation_id: "", op_type: "", id: 0, name: "", price: "",
+        operation_id: "", op_type: "", id: 0, name: "", price: "", delta: "",
         has_expected: false, expected_version: 0 };
   }
   let op_type = json_string(ref doc, type_idx);
@@ -2281,11 +2282,12 @@ fn dbmesh_operation_parse(body: string) -> OperationInput {
   if id_idx < 0 {
     return OperationInput { ok: false, error: "BAD_REQUEST|payload.id is required",
         operation_id: json_string(ref doc, op_idx), op_type: op_type,
-        id: 0, name: "", price: "", has_expected: false,
+        id: 0, name: "", price: "", delta: "", has_expected: false,
         expected_version: 0 };
   }
   let name = "";
   let price = "";
+  let delta = "";
   if op_type == "item.create" || op_type == "item.update" {
     let name_idx = json_object_get(ref doc, payload_idx, "name");
     let price_idx = json_object_get(ref doc, payload_idx, "price");
@@ -2293,16 +2295,27 @@ fn dbmesh_operation_parse(body: string) -> OperationInput {
       return OperationInput { ok: false,
           error: "BAD_REQUEST|payload.name and payload.price are required",
           operation_id: json_string(ref doc, op_idx), op_type: op_type,
-          id: 0, name: "", price: "", has_expected: false,
+          id: 0, name: "", price: "", delta: "", has_expected: false,
           expected_version: 0 };
     }
     name = json_string(ref doc, name_idx);
     price = json_string(ref doc, price_idx);
+  } else if op_type == "item.adjust" {
+    let delta_idx = json_object_get(ref doc, payload_idx, "delta");
+    if delta_idx < 0 || json_kind(ref doc, delta_idx) != 4 ||
+       !dbmesh_signed_money_ok(json_string(ref doc, delta_idx)) {
+      return OperationInput { ok: false,
+          error: "BAD_REQUEST|payload.delta must be a signed decimal",
+          operation_id: json_string(ref doc, op_idx), op_type: op_type,
+          id: 0, name: "", price: "", delta: "", has_expected: false,
+          expected_version: 0 };
+    }
+    delta = json_string(ref doc, delta_idx);
   } else if op_type != "item.delete" {
     return OperationInput { ok: false,
         error: "UNSUPPORTED_OPERATION|unsupported type " + op_type,
         operation_id: json_string(ref doc, op_idx), op_type: op_type,
-        id: 0, name: "", price: "", has_expected: false,
+        id: 0, name: "", price: "", delta: "", has_expected: false,
         expected_version: 0 };
   }
   let has_expected = false;
@@ -2314,7 +2327,7 @@ fn dbmesh_operation_parse(body: string) -> OperationInput {
   }
   return OperationInput { ok: true, error: "",
       operation_id: json_string(ref doc, op_idx), op_type: op_type,
-      id: json_int(ref doc, id_idx), name: name, price: price,
+      id: json_int(ref doc, id_idx), name: name, price: price, delta: delta,
       has_expected: has_expected, expected_version: expected };
 }
 
@@ -2328,6 +2341,7 @@ fn dbmesh_operation_error_response(error: string) -> string {
     message = error[bar + 1..len(error)];
   }
   if code == "CONFLICT" { status = 409; }
+  if code == "NEGATIVE_PRICE" { status = 409; }
   if code == "NOT_FOUND" { status = 404; }
   if code == "UNSUPPORTED_OPERATION" { status = 422; }
   if code == "QUERY_ERROR" { status = 500; }
@@ -2373,6 +2387,49 @@ fn dbmesh_op_apply(db: int, op_type: string, payload: int,
     }
   }
   let version = dbmesh_next_version(db);
+  if op_type == "item.adjust" {
+    if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
+    let price_params = List[DbValue]();
+    push(ref price_params, db_int(id));
+    let price_result = sqlite_run(db,
+        "select price from items where id = ? and deleted = 0", price_params);
+    if !db_result_ok(ref price_result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref price_result));
+    }
+    if db_result_row_count(ref price_result) == 0 {
+      return Result.Err("NOT_FOUND|item not found");
+    }
+    let current_cents = dbmesh_money_cents_text(
+        db_as_text(db_result_value(ref price_result, 0, 0)));
+    if current_cents < 0 {
+      return Result.Err("PRICE_INVALID|current price is not a decimal");
+    }
+    let delta_idx = json_object_get(ref doc, payload, "delta");
+    if delta_idx < 0 {
+      return Result.Err("BAD_REQUEST|payload.delta is required");
+    }
+    let delta_text = json_string(ref doc, delta_idx);
+    if !dbmesh_signed_money_ok(delta_text) {
+      return Result.Err("BAD_REQUEST|payload.delta must be a signed decimal");
+    }
+    let delta_cents = dbmesh_signed_money_cents_text(delta_text);
+    let new_cents = current_cents + delta_cents;
+    if new_cents < 0 {
+      return Result.Err("NEGATIVE_PRICE|adjusted price would be negative");
+    }
+    let new_price = dbmesh_cents_text(new_cents);
+    let update_params = List[DbValue]();
+    push(ref update_params, db_text(new_price));
+    push(ref update_params, db_int(version));
+    push(ref update_params, db_int(id));
+    let updated = sqlite_run(db,
+        "update items set price = ?, version = ? where id = ?", update_params);
+    if !db_result_ok(ref updated) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref updated));
+    }
+    return Result.Ok("{\"id\":" + str(id) + ",\"price\":" +
+        dbmesh_json_quote(new_price) + ",\"version\":" + str(version) + "}");
+  }
   if op_type == "item.delete" {
     if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
     let params = List[DbValue]();
@@ -2463,6 +2520,10 @@ fn dbmesh_operation(wdb: int, body: string) -> string {
         return dbmesh_error_response(500, "QUERY_ERROR",
                                      db_result_error(ref recorded));
       }
+      if op_type == "item.adjust" {
+        let ignored_audit = dbmesh_audit_insert_sqlite("provider", wdb,
+            "operator", "operation.adjust", "", "", operation_id, result);
+      }
       let committed = sqlite_exec(wdb, "commit");
       if !db_result_ok(ref committed) {
         let ignored = sqlite_exec(wdb, "rollback");
@@ -2484,6 +2545,7 @@ fn dbmesh_operation(wdb: int, body: string) -> string {
         message = error[bar + 1..len(error)];
       }
       if code == "CONFLICT" { status = 409; }
+      if code == "NEGATIVE_PRICE" { status = 409; }
       if code == "NOT_FOUND" { status = 404; }
       if code == "UNSUPPORTED_OPERATION" { status = 422; }
       if code == "QUERY_ERROR" { status = 500; }
@@ -2522,6 +2584,42 @@ fn dbmesh_op_apply_pg(ref socket: file,
   let version = 1;
   if db_result_row_count(ref next_result) > 0 {
     version = db_as_int(db_result_value(ref next_result, 0, 0));
+  }
+  if input.op_type == "item.adjust" {
+    if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
+    let price_params = List[DbValue]();
+    push(ref price_params, db_int(input.id));
+    let price_result = pg_run(ref socket,
+        "select price from items where id = $1 and deleted = 0", price_params);
+    if !db_result_ok(ref price_result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref price_result));
+    }
+    if db_result_row_count(ref price_result) == 0 {
+      return Result.Err("NOT_FOUND|item not found");
+    }
+    let current_cents = dbmesh_money_cents_text(
+        db_as_text(db_result_value(ref price_result, 0, 0)));
+    if current_cents < 0 {
+      return Result.Err("PRICE_INVALID|current price is not a decimal");
+    }
+    let new_cents = current_cents +
+        dbmesh_signed_money_cents_text(input.delta);
+    if new_cents < 0 {
+      return Result.Err("NEGATIVE_PRICE|adjusted price would be negative");
+    }
+    let new_price = dbmesh_cents_text(new_cents);
+    let update_params = List[DbValue]();
+    push(ref update_params, db_text(new_price));
+    push(ref update_params, db_int(version));
+    push(ref update_params, db_int(input.id));
+    let updated = pg_run(ref socket,
+        "update items set price = $1, version = $2 where id = $3",
+        update_params);
+    if !db_result_ok(ref updated) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref updated));
+    }
+    return Result.Ok("{\"id\":" + str(input.id) + ",\"price\":" +
+        dbmesh_json_quote(new_price) + ",\"version\":" + str(version) + "}");
   }
   if input.op_type == "item.delete" {
     if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
@@ -2607,6 +2705,10 @@ fn dbmesh_operation_pg(cfg: SourceConfig, body: string) -> string {
             pg_close(socket);
             return dbmesh_db_error_response("postgres: ", recorded);
           }
+          if input.op_type == "item.adjust" {
+            dbmesh_audit_insert_pg("provider", ref socket, "operator",
+                "operation.adjust", "", "", input.operation_id, result);
+          }
           let committed = pg_query(ref socket, "commit");
           if !db_result_ok(ref committed) {
             let ignored = pg_query(ref socket, "rollback");
@@ -2651,6 +2753,42 @@ fn dbmesh_op_apply_mysql(ref socket: file,
   let version = 1;
   if db_result_row_count(ref next_result) > 0 {
     version = db_as_int(db_result_value(ref next_result, 0, 0));
+  }
+  if input.op_type == "item.adjust" {
+    if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
+    let price_params = List[DbValue]();
+    push(ref price_params, db_int(input.id));
+    let price_result = mysql_run(ref socket,
+        "select price from items where id = ? and deleted = 0", price_params);
+    if !db_result_ok(ref price_result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref price_result));
+    }
+    if db_result_row_count(ref price_result) == 0 {
+      return Result.Err("NOT_FOUND|item not found");
+    }
+    let current_cents = dbmesh_money_cents_text(
+        db_as_text(db_result_value(ref price_result, 0, 0)));
+    if current_cents < 0 {
+      return Result.Err("PRICE_INVALID|current price is not a decimal");
+    }
+    let new_cents = current_cents +
+        dbmesh_signed_money_cents_text(input.delta);
+    if new_cents < 0 {
+      return Result.Err("NEGATIVE_PRICE|adjusted price would be negative");
+    }
+    let new_price = dbmesh_cents_text(new_cents);
+    let update_params = List[DbValue]();
+    push(ref update_params, db_text(new_price));
+    push(ref update_params, db_int(version));
+    push(ref update_params, db_int(input.id));
+    let updated = mysql_run(ref socket,
+        "update items set price = ?, version = ? where id = ?",
+        update_params);
+    if !db_result_ok(ref updated) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref updated));
+    }
+    return Result.Ok("{\"id\":" + str(input.id) + ",\"price\":" +
+        dbmesh_json_quote(new_price) + ",\"version\":" + str(version) + "}");
   }
   if input.op_type == "item.delete" {
     if current < 0 { return Result.Err("NOT_FOUND|item not found"); }
@@ -2738,6 +2876,10 @@ fn dbmesh_operation_mysql(cfg: SourceConfig, body: string) -> string {
             mysql_close(socket);
             return dbmesh_db_error_response("mysql: ", recorded);
           }
+          if input.op_type == "item.adjust" {
+            dbmesh_audit_insert_mysql("provider", ref socket, "operator",
+                "operation.adjust", "", "", input.operation_id, result);
+          }
           let committed = mysql_query(ref socket, "commit");
           if !db_result_ok(ref committed) {
             let ignored = mysql_query(ref socket, "rollback");
@@ -2779,6 +2921,29 @@ fn dbmesh_money_cents_text(text: string) -> int {
     cents = cents * 100;
   }
   return cents;
+}
+
+fn dbmesh_signed_money_cents_text(text: string) -> int {
+  let body = text;
+  let negative = false;
+  if len(body) > 0 && byte_at(body, 0) == 45 {
+    negative = true;
+    body = body[1..len(body)];
+  } else if len(body) > 0 && byte_at(body, 0) == 43 {
+    body = body[1..len(body)];
+  }
+  let cents = dbmesh_money_cents_text(body);
+  if negative { cents = -cents; }
+  return cents;
+}
+
+fn dbmesh_signed_money_ok(text: string) -> bool {
+  let body = text;
+  if len(body) > 0 && (byte_at(body, 0) == 45 || byte_at(body, 0) == 43) {
+    body = body[1..len(body)];
+  }
+  if len(body) == 0 { return false; }
+  return dbmesh_money_cents_text(body) >= 0;
 }
 
 fn dbmesh_json_money_cents(ref doc: JsonDoc, idx: int) -> int {
@@ -4424,7 +4589,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     let offline = "{\"requires_grant\":false,\"max_events\":0}";
     let feed = "poll";
     if cfg.dataset == "items" {
-      operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"}]";
+      operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"},{\"type\":\"item.adjust\"}]";
       offline = "{\"requires_grant\":true,\"max_events\":100}";
     } else if cfg.write_mode == "central-first" {
       let create_type = cfg.dataset + ".create";
@@ -7184,6 +7349,14 @@ fn dbmesh_local_write(sink_path: string, body: string) -> bool {
           "payload.name and payload.price are required");
     }
     kind = "upsert";
+  } else if event_type == "item.adjust" {
+    let delta_idx = json_object_get(ref pdoc, 0, "delta");
+    if delta_idx < 0 || json_kind(ref pdoc, delta_idx) != 4 ||
+       !dbmesh_signed_money_ok(json_string(ref pdoc, delta_idx)) {
+      return dbmesh_local_write_error("BAD_REQUEST",
+          "payload.delta must be a signed decimal");
+    }
+    kind = "adjust";
   } else if event_type == "item.delete" {
     kind = "delete";
   } else {
@@ -7245,6 +7418,39 @@ fn dbmesh_local_write(sink_path: string, body: string) -> bool {
       sqlite_close(db);
       return dbmesh_local_write_error("NOT_FOUND", message);
     }
+  } else if kind == "adjust" {
+    let price_params = List[DbValue]();
+    push(ref price_params, db_int(id));
+    let current = sqlite_run(db,
+        "select price from items_sync where id = ?", price_params);
+    if !db_result_ok(ref current) || db_result_row_count(ref current) == 0 {
+      let ignored = sqlite_exec(db, "rollback");
+      sqlite_close(db);
+      return dbmesh_local_write_error("NOT_FOUND", "row not found");
+    }
+    let current_cents = dbmesh_money_cents_text(
+        db_as_text(db_result_value(ref current, 0, 0)));
+    if current_cents < 0 {
+      let ignored = sqlite_exec(db, "rollback");
+      sqlite_close(db);
+      return dbmesh_local_write_error("PRICE_INVALID",
+          "current price is not a decimal");
+    }
+    let new_cents = current_cents + dbmesh_signed_money_cents_text(
+        json_string(ref pdoc, json_object_get(ref pdoc, 0, "delta")));
+    if new_cents < 0 {
+      let ignored = sqlite_exec(db, "rollback");
+      sqlite_close(db);
+      return dbmesh_local_write_error("NEGATIVE_PRICE",
+          "adjusted price would be negative");
+    }
+    let new_price = dbmesh_cents_text(new_cents);
+    let params = List[DbValue]();
+    push(ref params, db_text(new_price));
+    push(ref params, db_int(version));
+    push(ref params, db_int(id));
+    let applied = sqlite_run(db,
+        "update items_sync set price = ?, version = ? where id = ?", params);
   } else {
     let params = List[DbValue]();
     push(ref params, db_int(id));
@@ -7484,7 +7690,7 @@ fn dbmesh_outbox_post(port: int, token: string, body: string) {
 }
 
 fn dbmesh_grant_issue(port: int, token: string, grant_id: string) {  let body = "{\"grant_id\":" + dbmesh_json_quote(grant_id) +
-             ",\"device_id\":\"cli\",\"allowed_operations\":[\"item.create\",\"item.update\",\"item.delete\"],\"max_events\":10}";
+             ",\"device_id\":\"cli\",\"allowed_operations\":[\"item.create\",\"item.update\",\"item.delete\",\"item.adjust\"],\"max_events\":10}";
   dbmesh_post_path(port, "/v1/offline-grants", token, body);
 }
 

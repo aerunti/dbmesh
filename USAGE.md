@@ -458,6 +458,23 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
 - different payload → `409 OPERATION_CONFLICT`;
 - `payload.expected_version` → `409 CONFLICT` on mismatch.
 
+Besides create/update/delete, the `items` dataset exposes the domain handler
+`item.adjust`, which applies a signed decimal delta to the price:
+
+```sh
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  -d '{"operation_id":"adj-1","type":"item.adjust",
+       "payload":{"id":1,"delta":"+5.50","expected_version":1}}' \
+  http://127.0.0.1:18585/v1/operations
+```
+
+It returns `{"status":"confirmed","result":{"id":1,"price":"15.50","version":3}}`.
+A result below zero fails with `409 NEGATIVE_PRICE`, a missing row with
+`404 NOT_FOUND`, and a malformed delta with `400 BAD_REQUEST`; the confirmation
+also writes an `operation.adjust` audit row. Offline grants may list
+`item.adjust` in `allowed_operations`, and `local-write` understands
+`item.adjust` on the consumer side.
+
 ### 3.6 Offline grants
 
 ```sh
