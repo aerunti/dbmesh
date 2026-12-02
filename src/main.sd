@@ -113,6 +113,7 @@ struct SourceConfig {
   response_max_bytes: int;
   require_event_signature: bool;
   require_manifest_signature: bool;
+  require_batch_checksum: bool;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -160,6 +161,7 @@ fn dbmesh_config_default() -> SourceConfig {
                         response_max_bytes: 33554432,
                         require_event_signature: false,
                         require_manifest_signature: false,
+                        require_batch_checksum: false,
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -208,6 +210,9 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   }
   else if key == "require_manifest_signature" {
     cfg.require_manifest_signature = value == "1" || value == "true";
+  }
+  else if key == "require_batch_checksum" {
+    cfg.require_batch_checksum = value == "1" || value == "true";
   }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
@@ -1066,6 +1071,52 @@ fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
       ",\"row_count\":" + str(row_count) + "}}");
 }
 
+fn dbmesh_last_find(text: string, needle: string) -> int {
+  if len(needle) == 0 || len(needle) > len(text) { return -1; }
+  let i = len(text) - len(needle);
+  while i >= 0 {
+    if text[i..i + len(needle)] == needle { return i; }
+    i = i - 1;
+  }
+  return -1;
+}
+
+fn dbmesh_batch_with_checksum(body: string) -> string {
+  if len(body) < 2 { return body; }
+  let digest = dbmesh_sha256_hex(body);
+  return body[0..len(body) - 1] + ",\"checksum\":\"" + digest + "\"}";
+}
+
+fn dbmesh_batch_checksum(body: string) -> string {
+  let marker = ",\"checksum\":\"";
+  let at = dbmesh_last_find(body, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let end = text_find(body[start..len(body)], "\"");
+  if end < 0 { return ""; }
+  return body[start..start + end];
+}
+
+fn dbmesh_batch_unsigned(body: string) -> string {
+  let marker = ",\"checksum\":\"";
+  let at = dbmesh_last_find(body, marker);
+  if at < 0 { return body; }
+  return body[0..at] + "}";
+}
+
+fn dbmesh_batch_verify(cfg: SourceConfig, body: string) -> string {
+  let checksum = dbmesh_batch_checksum(body);
+  if checksum == "" {
+    if cfg.require_batch_checksum { return "BATCH_CHECKSUM_REQUIRED"; }
+    return "";
+  }
+  let unsigned = dbmesh_batch_unsigned(body);
+  if dbmesh_sha256_hex(unsigned) != checksum {
+    return "BATCH_CHECKSUM_INVALID";
+  }
+  return "";
+}
+
 fn dbmesh_snapshot(cfg: SourceConfig, query: string) -> SnapshotResult {
   let page_text = http_query_value(query, "page");
   let limit_text = http_query_value(query, "limit");
@@ -1112,7 +1163,8 @@ fn dbmesh_snapshot(cfg: SourceConfig, query: string) -> SnapshotResult {
   body = body + "],\"row_count\":" + str(count) +
          ",\"watermark\":" + str(dbmesh_watermark(cfg)) +
          ",\"next_page\":" + str(next_page) + "}";
-  return SnapshotResult { ok: true, body: body, error: "" };
+  return SnapshotResult { ok: true, body: dbmesh_batch_with_checksum(body),
+                          error: "" };
 }
 
 // Stream one snapshot page as HTTP/1.1 chunked. The whole page is built in
@@ -1238,7 +1290,7 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
   body = body + "],\"next_cursor\":" + str(next_cursor) +
          ",\"has_more\":" + has_more +
          ",\"watermark\":" + str(dbmesh_cdc_watermark(cfg)) + "}";
-  return dbmesh_json_response(200, "OK", body);
+  return dbmesh_json_response(200, "OK", dbmesh_batch_with_checksum(body));
 }
 fn dbmesh_cdc_sqlite(db: int, table: string) -> bool {
   if !dbmesh_identifier_ok(table) { return false; }
@@ -5337,6 +5389,11 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
         print("dbmesh: snapshot failed: " + response.error + " " + response.body);
         return false;
       }
+      let checksum_error = dbmesh_batch_verify(cfg, response.body);
+      if checksum_error != "" {
+        print("dbmesh: snapshot checksum rejected: " + checksum_error);
+        return false;
+      }
       watermark = dbmesh_snapshot_watermark(response.body);
       page = dbmesh_apply_snapshot(cfg, schema, response.body);
     }
@@ -5352,6 +5409,11 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
         cfg.response_max_bytes);
     if !dbmesh_response_success(response) {
       print("dbmesh: changes failed: " + response.error + " " + response.body);
+      return false;
+    }
+    let checksum_error = dbmesh_batch_verify(cfg, response.body);
+    if checksum_error != "" {
+      print("dbmesh: changes checksum rejected: " + checksum_error);
       return false;
     }
     let doc = json_new();
