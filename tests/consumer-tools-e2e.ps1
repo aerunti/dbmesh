@@ -50,7 +50,10 @@ function Wait-Listening([string]$Log, $Process) {
 
 function Status {
   $raw = (& $exe status (Join-Path $OutDir 'sink.conf')) -join "`n"
-  return $raw | ConvertFrom-Json
+  $docs = @($raw -split "`n" | Where-Object { $_.StartsWith('{') } |
+    ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.PSObject.Properties.Name -contains 'alerts' })
+  return $docs[-1]
 }
 
 function Verify([string]$Conf) {

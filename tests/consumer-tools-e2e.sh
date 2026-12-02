@@ -32,7 +32,14 @@ for i in $(seq 1 50); do grep -q listening "$T/provider.out" 2>/dev/null && brea
 grep -q listening "$T/provider.out" || { cat "$T/provider.out"; exit 1; }
 
 jget() {
-  "$EXE" status "$S_CONF" | python3 -c "import json,sys; print(json.load(sys.stdin)$1)"
+  "$EXE" status "$S_CONF" | python3 -c '
+import json, sys
+value = [json.loads(line) for line in sys.stdin if line.startswith("{")]
+value = [d for d in value if "alerts" in d][-1]
+for part in sys.argv[1].split("."):
+    value = value[part]
+print(value)
+' "$1"
 }
 
 run_verify() {
@@ -43,10 +50,10 @@ run_verify() {
 }
 
 # ------------------------------------------------------------ before sync
-[ "$(jget "['cursor']")" = "0" ]
-[ "$(jget "['provider_watermark']")" = "2" ]
-[ "$(jget "['lag']")" = "2" ]
-[ "$(jget "['rows']")" = "0" ]
+[ "$(jget cursor)" = "0" ]
+[ "$(jget provider_watermark)" = "2" ]
+[ "$(jget lag)" = "2" ]
+[ "$(jget rows)" = "0" ]
 
 run_verify
 [ "$RC" = "1" ]
@@ -55,39 +62,39 @@ printf '%s\n' "$V" | grep -q 'missing sync state'
 
 # ------------------------------------------------------------------ sync
 "$EXE" sync-config "$S_CONF" | grep -q 'sync ok'
-[ "$(jget "['cursor']")" = "2" ]
-[ "$(jget "['watermark']")" = "2" ]
-[ "$(jget "['lag']")" = "0" ]
-[ "$(jget "['rows']")" = "2" ]
+[ "$(jget cursor)" = "2" ]
+[ "$(jget watermark)" = "2" ]
+[ "$(jget lag)" = "0" ]
+[ "$(jget rows)" = "2" ]
 run_verify
 [ "$RC" = "0" ]
 printf '%s\n' "$V" | grep -q '"ok":true'
 
 # --------------------------------------------------------------- provider ahead
 "$EXE" mutate "$SRC"
-[ "$(jget "['provider_watermark']")" = "5" ]
-[ "$(jget "['cursor']")" = "2" ]
-[ "$(jget "['lag']")" = "3" ]
+[ "$(jget provider_watermark)" = "5" ]
+[ "$(jget cursor)" = "2" ]
+[ "$(jget lag)" = "3" ]
 run_verify
 [ "$RC" = "0" ]
-[ "$(jget "['rows']")" = "2" ]
+[ "$(jget rows)" = "2" ]
 
 "$EXE" sync-config "$S_CONF" | grep -q 'sync ok'
-[ "$(jget "['cursor']")" = "5" ]
-[ "$(jget "['lag']")" = "0" ]
-[ "$(jget "['rows']")" = "2" ]
+[ "$(jget cursor)" = "5" ]
+[ "$(jget lag)" = "0" ]
+[ "$(jget rows)" = "2" ]
 
 # ------------------------------------------------------------------ outbox
 "$EXE" outbox-add "$SINK" e1 >/dev/null
 "$EXE" outbox-add "$SINK" e2 >/dev/null
-[ "$(jget "['outbox']['pending']")" = "2" ]
+[ "$(jget outbox.pending)" = "2" ]
 "$EXE" outbox-flush "$PORT" "$SINK" secret >/dev/null
-[ "$(jget "['outbox']['acked']")" = "2" ]
-[ "$(jget "['outbox']['pending']")" = "0" ]
+[ "$(jget outbox.acked)" = "2" ]
+[ "$(jget outbox.pending)" = "0" ]
 
 COMPACT=$("$EXE" compact "$S_CONF")
 printf '%s\n' "$COMPACT" | grep -q 'compacted 2 acked outbox rows'
-[ "$(jget "['outbox']['acked']")" = "0" ]
+[ "$(jget outbox.acked)" = "0" ]
 run_verify
 [ "$RC" = "0" ]
 

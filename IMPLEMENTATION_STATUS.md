@@ -50,6 +50,9 @@
 - offline outbox statuses `offline_pending`, `syncing`, `confirmed`, `rejected`,
   `expired` and `needs_review`, with `outbox-add-ttl` deadlines, expiry before
   flush and provider rejections preserved for review;
+- configurable alerts (`alert_outbox_pending`, `alert_outbox_dead`,
+  `alert_outbox_needs_review`, `alert_lag`, `alert_feed_expiry_seconds`) exposed
+  in `/v1/metrics` and `status`, with structured alert log lines;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -189,7 +192,10 @@
 - `tests/offline-status-e2e.sh` and `.ps1` — pending → syncing → confirmed,
   future-deadline pending, provider rejection into `needs_review` (counted in
   `status`, shown by `outbox-show`, preserved by `compact`) and expired rows
-  (not sent).
+  (not sent);
+- `tests/alerts-e2e.sh` and `.ps1` — lag/feed-expiry before sync, outbox pending,
+  dead (expired), needs_review and provider `/v1/metrics` alerts, each
+  triggering and clearing, plus the structured alert log line.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -218,6 +224,7 @@ pwsh -File tests/policy-e2e.ps1             => ok
 pwsh -File tests/consumer-tools-e2e.ps1     => ok
 pwsh -File tests/structured-logs-e2e.ps1    => ok
 pwsh -File tests/offline-status-e2e.ps1     => ok
+pwsh -File tests/alerts-e2e.ps1             => ok
 ```
 
 ### Linux
@@ -246,6 +253,21 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Alerts
+
+```text
+bash tests/alerts-e2e.sh /root/seedlang/.build/seedc
+=> ok (alerts)
+
+pwsh -File tests/alerts-e2e.ps1
+=> ok
+```
+
+Thresholds cover outbox pending/dead/needs_review, feed lag and feed expiry.
+`status` and `/v1/metrics` expose the active `alerts` array; each active alert
+emits a JSON log line. Alerts clear when the value drops below the threshold or
+a new sync refreshes the feed age.
 
 ### Offline statuses
 
@@ -386,7 +408,6 @@ bash tests/mariadb-e2e.sh
 - read-only SQL over published views (FR-11/FR-13);
 - grant value limits (FR-31), contingency audit (FR-32) and local record+outbox
   transaction (FR-33);
-- alerts (FR-43);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.

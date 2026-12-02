@@ -129,6 +129,11 @@ struct SourceConfig {
   policy_columns: List[string];
   tenant_column: string;
   tenant_value: string;
+  alert_outbox_pending: int;
+  alert_outbox_dead: int;
+  alert_outbox_needs_review: int;
+  alert_lag: int;
+  alert_feed_expiry_seconds: int;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -182,6 +187,9 @@ fn dbmesh_config_default() -> SourceConfig {
                         oidc_hmac_secret: "", oidc_clock_skew_seconds: 60,
                         policy_columns: List[string](),
                         tenant_column: "", tenant_value: "",
+                        alert_outbox_pending: 0, alert_outbox_dead: 0,
+                        alert_outbox_needs_review: 0, alert_lag: 0,
+                        alert_feed_expiry_seconds: 0,
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -245,6 +253,17 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "expose_column" { push(ref cfg.policy_columns, value); }
   else if key == "tenant_column" { cfg.tenant_column = value; }
   else if key == "tenant_value" { cfg.tenant_value = value; }
+  else if key == "alert_outbox_pending" {
+    cfg.alert_outbox_pending = int(value);
+  }
+  else if key == "alert_outbox_dead" { cfg.alert_outbox_dead = int(value); }
+  else if key == "alert_outbox_needs_review" {
+    cfg.alert_outbox_needs_review = int(value);
+  }
+  else if key == "alert_lag" { cfg.alert_lag = int(value); }
+  else if key == "alert_feed_expiry_seconds" {
+    cfg.alert_feed_expiry_seconds = int(value);
+  }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
   else if key == "outbox_lease_ms" { cfg.outbox_lease_ms = int(value); }
@@ -844,6 +863,65 @@ fn dbmesh_outbox_counts_json(path: string) -> string {
          ",\"needs_review\":" + str(needs_review);
 }
 
+fn dbmesh_outbox_count_path(path: string, where: string) -> int {
+  if path == "" { return 0; }
+  let db = sqlite_open_readonly(path);
+  if db == 0 { return 0; }
+  let result = sqlite_query(db,
+      "select count(*) from dbmesh_outbox where " + where);
+  let count = 0;
+  if db_result_ok(ref result) && db_result_row_count(ref result) > 0 {
+    count = db_as_int(db_result_value(ref result, 0, 0));
+  }
+  sqlite_close(db);
+  return count;
+}
+
+fn dbmesh_alert_entry(name: string, value: int, threshold: int) -> string {
+  return "{\"name\":" + dbmesh_json_quote(name) +
+         ",\"value\":" + str(value) +
+         ",\"threshold\":" + str(threshold) + "}";
+}
+
+fn dbmesh_alert_log(role: string, name: string, value: int,
+                    threshold: int) {
+  print("{\"ts_ms\":" + str(dbmesh_wall_ms()) +
+        ",\"role\":" + dbmesh_json_quote(role) +
+        ",\"kind\":\"alert\"" +
+        ",\"alert\":" + dbmesh_json_quote(name) +
+        ",\"value\":" + str(value) +
+        ",\"threshold\":" + str(threshold) +
+        ",\"status\":\"active\"}");
+}
+
+fn dbmesh_alert_append(ref out: string, ref first: bool, role: string,
+                       name: string, value: int, threshold: int) {
+  if threshold > 0 && value >= threshold {
+    if !first { out = out + ","; }
+    first = false;
+    out = out + dbmesh_alert_entry(name, value, threshold);
+    dbmesh_alert_log(role, name, value, threshold);
+  }
+}
+
+fn dbmesh_outbox_alerts(cfg: SourceConfig, path: string,
+                        role: string) -> string {
+  let out = "[";
+  let first = true;
+  if path != "" {
+    let pending = dbmesh_outbox_count_path(path, "status = 'pending'");
+    let dead = dbmesh_outbox_count_path(path, "status = 'dead'");
+    let review = dbmesh_outbox_count_path(path, "status = 'needs_review'");
+    dbmesh_alert_append(ref out, ref first, role, "outbox_pending", pending,
+                        cfg.alert_outbox_pending);
+    dbmesh_alert_append(ref out, ref first, role, "outbox_dead", dead,
+                        cfg.alert_outbox_dead);
+    dbmesh_alert_append(ref out, ref first, role, "outbox_needs_review",
+                        review, cfg.alert_outbox_needs_review);
+  }
+  return out + "]";
+}
+
 fn dbmesh_dataset_metrics_json(cfg: SourceConfig) -> string {
   let params = List[DbValue]();
   let result = dbmesh_source_query(cfg,
@@ -879,7 +957,9 @@ fn dbmesh_provider_metrics(cfg: SourceConfig) -> string {
          str(g_metrics_query_count) + ",\"errors\":" +
          str(g_metrics_query_errors) + ",\"rows\":" + str(g_metrics_rows) +
          ",\"snapshot_pages\":" + str(g_metrics_snapshot_pages) +
-         "},\"outbox\":{" + dbmesh_outbox_counts_json(cfg.sqlite) + "}}";
+         "},\"outbox\":{" + dbmesh_outbox_counts_json(cfg.sqlite) + "}" +
+         ",\"alerts\":" + dbmesh_outbox_alerts(cfg, cfg.sqlite,
+                                                "provider") + "}";
 }
 
 fn dbmesh_registry_metrics(cfg: SourceConfig, db: int) -> string {
@@ -906,7 +986,9 @@ fn dbmesh_registry_metrics(cfg: SourceConfig, db: int) -> string {
          ",\"last_crawled_ms\":" + str(last_crawled) +
          ",\"max_lag_ms\":" + str(lag_ms) + "}" +
          ",\"datasets\":{\"count\":" + str(dataset_count) + "}" +
-         ",\"outbox\":{" + dbmesh_outbox_counts_json(cfg.metrics_outbox_db) + "}}";
+         ",\"outbox\":{" + dbmesh_outbox_counts_json(cfg.metrics_outbox_db) + "}" +
+         ",\"alerts\":" + dbmesh_outbox_alerts(cfg,
+              cfg.metrics_outbox_db, "registry") + "}";
 }
 
 fn dbmesh_provider_ready(cfg: SourceConfig) -> string {
@@ -5690,25 +5772,107 @@ fn dbmesh_sink_row_count(cfg: SourceConfig) -> int {
   return db_as_int(db_result_value(ref result, 0, 0));
 }
 
+fn dbmesh_sink_last_sync(cfg: SourceConfig) -> int {
+  let params = List[DbValue]();
+  push(ref params, db_text(cfg.dataset));
+  let result = dbmesh_sink_query(cfg,
+      "select last_sync_ms from dbmesh_sync_state where dataset = ?",
+      params);
+  if !db_result_ok(ref result) || db_result_row_count(ref result) == 0 {
+    return 0;
+  }
+  return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+fn dbmesh_sink_touch_sync(cfg: SourceConfig) {
+  let empty = List[DbValue]();
+  let ignored = dbmesh_sink_exec(cfg,
+      "alter table dbmesh_sync_state add column last_sync_ms bigint default 0",
+      empty);
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  push(ref params, db_text(cfg.dataset));
+  let result = dbmesh_sink_exec(cfg,
+      "update dbmesh_sync_state set last_sync_ms = ? where dataset = ?",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: last_sync update failed: " + db_result_error(ref result));
+  }
+}
+
+fn dbmesh_outbox_expire_path(path: string) {
+  if path == "" { return; }
+  let db = sqlite_open(path);
+  if db == 0 { return; }
+  dbmesh_outbox_ensure(db);
+  dbmesh_outbox_expire(db);
+  sqlite_close(db);
+}
+
 fn dbmesh_consumer_status(cfg: SourceConfig) {
+  dbmesh_outbox_expire_path(cfg.sqlite);
   let cursor = dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos");
   let watermark = dbmesh_get_state_cfg(cfg, cfg.dataset, "watermark_pos");
   let schema_version = dbmesh_sink_schema_version(cfg);
   let rows = dbmesh_sink_row_count(cfg);
   let provider_watermark = dbmesh_provider_watermark(cfg);
+  let last_sync = dbmesh_sink_last_sync(cfg);
   let lag = -1;
   if provider_watermark >= 0 {
     lag = provider_watermark - cursor;
     if lag < 0 { lag = 0; }
   }
+  let feed_age = -1;
+  if last_sync > 0 {
+    feed_age = (dbmesh_wall_ms() - last_sync) / 1000;
+    if feed_age < 0 { feed_age = 0; }
+  }
+
+  let alerts = "[";
+  let first = true;
+  if cfg.alert_lag > 0 && lag > cfg.alert_lag {
+    if !first { alerts = alerts + ","; }
+    first = false;
+    alerts = alerts + dbmesh_alert_entry("lag", lag, cfg.alert_lag);
+    dbmesh_alert_log("consumer", "lag", lag, cfg.alert_lag);
+  }
+  if cfg.alert_feed_expiry_seconds > 0 &&
+     (last_sync == 0 || feed_age > cfg.alert_feed_expiry_seconds) {
+    let feed_value = feed_age;
+    if feed_value < 0 { feed_value = 0; }
+    if !first { alerts = alerts + ","; }
+    first = false;
+    alerts = alerts + dbmesh_alert_entry("feed_expiry", feed_value,
+                                         cfg.alert_feed_expiry_seconds);
+    dbmesh_alert_log("consumer", "feed_expiry", feed_value,
+                     cfg.alert_feed_expiry_seconds);
+  }
+  if cfg.sqlite != "" {
+    let pending = dbmesh_outbox_count_path(cfg.sqlite, "status = 'pending'");
+    let dead = dbmesh_outbox_count_path(cfg.sqlite, "status = 'dead'");
+    let review = dbmesh_outbox_count_path(cfg.sqlite,
+                                          "status = 'needs_review'");
+    dbmesh_alert_append(ref alerts, ref first, "consumer", "outbox_pending",
+                        pending, cfg.alert_outbox_pending);
+    dbmesh_alert_append(ref alerts, ref first, "consumer", "outbox_dead",
+                        dead, cfg.alert_outbox_dead);
+    dbmesh_alert_append(ref alerts, ref first, "consumer",
+                        "outbox_needs_review", review,
+                        cfg.alert_outbox_needs_review);
+  }
+  alerts = alerts + "]";
+
   print("{\"dataset\":" + dbmesh_json_quote(cfg.dataset) +
         ",\"cursor\":" + str(cursor) +
         ",\"watermark\":" + str(watermark) +
         ",\"provider_watermark\":" + str(provider_watermark) +
         ",\"lag\":" + str(lag) +
+        ",\"last_sync_ms\":" + str(last_sync) +
+        ",\"feed_age_seconds\":" + str(feed_age) +
         ",\"schema_version\":" + str(schema_version) +
         ",\"rows\":" + str(rows) +
-        ",\"outbox\":{" + dbmesh_outbox_counts_json(cfg.sqlite) + "}}");
+        ",\"outbox\":{" + dbmesh_outbox_counts_json(cfg.sqlite) + "}" +
+        ",\"alerts\":" + alerts + "}");
 }
 
 fn dbmesh_verify(cfg: SourceConfig) -> bool {
@@ -5906,6 +6070,7 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
                         "state");
     return false;
   }
+  dbmesh_sink_touch_sync(cfg);
   dbmesh_consumer_log(cfg.dataset, "ok", cursor, watermark, log_started, "");
   return true;
 }

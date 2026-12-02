@@ -37,6 +37,11 @@ registry and daemon.
 | `oidc_jwks_file` | empty | JWKS JSON file with an RSA key |
 | `oidc_hmac_secret` | empty | HS256 shared secret |
 | `oidc_clock_skew_seconds` | `60` | leeway for `exp`/`nbf`/`iat` |
+| `alert_outbox_pending` | `0` | alert when pending events reach this count |
+| `alert_outbox_dead` | `0` | alert when dead events reach this count |
+| `alert_outbox_needs_review` | `0` | alert when needs-review events reach this count |
+| `alert_lag` | `0` | alert when feed lag exceeds this value |
+| `alert_feed_expiry_seconds` | `0` | alert when the last sync is older than this |
 | `expose_column` | empty | published column allowlist; repeatable |
 | `tenant_column` | empty | row-filter column |
 | `tenant_value` | empty | row-filter value for this provider |
@@ -504,8 +509,10 @@ The three commands take the sink config (the same file used by `sync-config`):
 
 ```json
 {"dataset":"items","cursor":5,"watermark":5,"provider_watermark":5,
- "lag":0,"schema_version":1,"rows":2,
- "outbox":{"pending":0,"inflight":0,"acked":2,"dead":0}}
+ "lag":0,"last_sync_ms":1796215000000,"feed_age_seconds":3,
+ "schema_version":1,"rows":2,
+ "outbox":{"pending":0,"inflight":0,"acked":2,"dead":0,"needs_review":0},
+ "alerts":[]}
 ```
 
 `lag` is `provider_watermark - cursor`, where the provider watermark is the
@@ -547,6 +554,39 @@ The consumer emits one line per sync attempt:
 A failed sync has `status:"error"` and an `error` code (`sink`, `manifest`,
 `manifest_signature`, `schema`, `snapshot`, `snapshot_checksum`, `changes`,
 `changes_checksum`, `state`).
+
+### 3.8.3 Alerts
+
+Thresholds are disabled at `0`:
+
+```ini
+alert_outbox_pending=10
+alert_outbox_dead=1
+alert_outbox_needs_review=1
+alert_lag=100
+alert_feed_expiry_seconds=300
+```
+
+Active alerts appear in the consumer `status` JSON:
+
+```json
+{"alerts":[{"name":"outbox_pending","value":12,"threshold":10}]}
+```
+
+and in the provider/registry `/v1/metrics` JSON (`alerts` array for their
+outbox). Count alerts fire when the value is **at or above** the threshold;
+lag and feed age fire when the value is **above** the threshold. Feed age is
+based on the last successful sync recorded in the sink state.
+
+Each active alert also emits a structured log line:
+
+```json
+{"ts_ms":...,"role":"consumer","kind":"alert","alert":"outbox_pending",
+ "value":12,"threshold":10,"status":"active"}
+```
+
+Alerts clear as soon as the value drops below the threshold (or a newer sync
+updates the feed age).
 
 ### 3.9 Observability
 

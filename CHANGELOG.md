@@ -53,4 +53,6 @@ First executable DBMesh release.
   `rejected`, `expired`) with `outbox-add-ttl` deadlines;
 - terminal `needs_review` state for provider-rejected offline events, preserved
   by `compact` and counted in `outbox-status`/`status`;
+- configurable alerts for outbox backlog/dead/needs-review, feed lag and feed
+  expiry, exposed in `/v1/metrics` and `status` with structured alert logs;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

@@ -17,6 +17,7 @@ explicitly out of scope.
 | Structured JSON logs with request/operation id, route, status and latency | delivered |
 | Offline outbox statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired` | delivered |
 | Terminal `needs_review` for rejected offline events, preserving local records | delivered |
+| Configurable alerts for outbox, lag and feed expiry in `/metrics` and `status` | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -89,7 +90,6 @@ column=version|int64
 - Read-only SQL over published views (only the restricted `/v1/query` exists).
 - Grant value limits (FR-31), contingency activation/termination audit (FR-32)
   and local record+outbox transaction (FR-33).
-- Alerts (FR-43).
 - Sharding, rebalancing and global 2PC.
 - Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
 - Federation over more than two datasets in a join, subqueries or arbitrary SQL.
@@ -101,8 +101,8 @@ column=version|int64
 - `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
   `manifest-signature-e2e.sh`, `public-read-e2e.sh`, `checksum-e2e.sh`,
   `oidc-e2e.sh`, `policy-e2e.sh`, `consumer-tools-e2e.sh` and
-  `structured-logs-e2e.sh` and `offline-status-e2e.sh` (including
-  `needs_review`) green on Linux (SQLite/PostgreSQL/MySQL) and macOS; the
+  `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
+  and `alerts-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and macOS; the
   matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.

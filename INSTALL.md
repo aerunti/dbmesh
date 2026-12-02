@@ -141,7 +141,7 @@ The E2E suites expect local servers:
 | `cdc-e2e.sh postgres|mysql` | the servers above |
 | `generic-cdc-e2e.sh`, `generic-write-e2e.sh`, `manifest-signature-e2e.sh`, `public-read-e2e.sh` (postgres/mysql) | the servers above |
 | `checksum-e2e.sh`, `oidc-e2e.sh`, `policy-e2e.sh` (postgres/mysql) | the servers above |
-| `consumer-tools-e2e.sh`, `structured-logs-e2e.sh`, `offline-status-e2e.sh` | SQLite only (no server) |
+| `consumer-tools-e2e.sh`, `structured-logs-e2e.sh`, `offline-status-e2e.sh`, `alerts-e2e.sh` | SQLite only (no server) |
 
 Example with containers:
 
