@@ -1,0 +1,47 @@
+import "../../libs/http/src/http.sd";
+import "../../libs/http/src/http_tls.sd";
+import "../../libs/net/src/net.sd";
+
+fn loopback() -> bytes {
+  let address = buffer(4);
+  address[0] = 127;
+  address[3] = 1;
+  return address;
+}
+
+fn main() {
+  let argv = args();
+  if len(argv) < 4 { die("expected PORT CA CERT KEY"); }
+  let port = int(get(ref argv, 0));
+  let ca = get(ref argv, 1);
+  let cert = get(ref argv, 2);
+  let key = get(ref argv, 3);
+  let address = loopback();
+  match net_connect(address, port) {
+    Result.Err(error) => { print("rejected"); return; }
+    Result.Ok(socket) => {
+      let conn = https_conn_client_mtls(ref socket, "localhost", port, ca,
+                                        cert, key);
+      if cert == "none" {
+        conn = https_conn_client(ref socket, "localhost", port, ca);
+      }
+      if !conn.ok { print("rejected"); close(socket); return; }
+      let request = "GET /v1/health HTTP/1.1\r\nHost: localhost:" +
+          str(port) + "\r\nConnection: close\r\n\r\n";
+      match https_conn_write(ref conn, ref socket, request, 5000) {
+        Result.Err(error) => { print("rejected"); }
+        Result.Ok(count) => {
+          let response = https_read_response_limits(ref conn, ref socket,
+                                                    65536, 1048576, 5000);
+          if http_response_ok(response) && response.status == 200 {
+            print("ok");
+          } else {
+            print("rejected");
+          }
+        }
+      }
+      https_conn_close(ref conn);
+      close(socket);
+    }
+  }
+}

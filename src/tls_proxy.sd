@@ -1,0 +1,159 @@
+// tls_proxy.sd - mTLS terminating reverse proxy for DBMesh provider/registry.
+//
+// Terminates TLS 1.2+ with a server certificate, verifies a client certificate
+// against client_ca when configured, and forwards the HTTP request to a plain
+// loopback backend. Responses are returned over the TLS connection.
+import "../../libs/http/src/http.sd";
+import "../../libs/http/src/http_tls.sd";
+import "../../libs/net/src/net.sd";
+import "../../libs/text/src/text.sd";
+import "../../libs/fs/src/fs.sd";
+
+struct ProxyConfig {
+  listen_port: int;
+  backend_port: int;
+  backend_host: string;
+  tls_cert: string;
+  tls_key: string;
+  client_ca: string;
+}
+
+fn proxy_default() -> ProxyConfig {
+  return ProxyConfig { listen_port: 18620, backend_port: 18580,
+                       backend_host: "127.0.0.1", tls_cert: "", tls_key: "",
+                       client_ca: "" };
+}
+
+fn proxy_set(ref cfg: ProxyConfig, key: string, value: string) {
+  if key == "listen_port" { cfg.listen_port = int(value); }
+  else if key == "backend_port" { cfg.backend_port = int(value); }
+  else if key == "backend_host" { cfg.backend_host = value; }
+  else if key == "tls_cert" { cfg.tls_cert = value; }
+  else if key == "tls_key" { cfg.tls_key = value; }
+  else if key == "client_ca" { cfg.client_ca = value; }
+}
+
+fn proxy_load(path: string) -> ProxyConfig {
+  let cfg = proxy_default();
+  let text = fs_read_text(path);
+  let lines = text_split_all(text, "\n");
+  let i = 0;
+  while i < len(lines) {
+    let line = text_trim(get(ref lines, i));
+    if len(line) > 0 && byte_at(line, 0) != 35 {
+      let eq = text_find(line, "=");
+      if eq > 0 {
+        proxy_set(ref cfg, text_trim(line[0..eq]),
+                  text_trim(line[eq + 1..len(line)]));
+      }
+    }
+    i = i + 1;
+  }
+  return cfg;
+}
+
+fn proxy_loopback() -> bytes {
+  let address = buffer(4);
+  address[0] = 127;
+  address[3] = 1;
+  return address;
+}
+
+fn proxy_forward_headers(raw: string) -> List[string] {
+  let headers = List[string]();
+  let lines = text_split_all(raw, "\r\n");
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if http_header_line_valid(line) {
+      let name = http_header_line_name(line);
+      if !http_request_header_reserved(name) {
+        http_header_add(ref headers, name,
+            text_trim(line[len(name) + 1..len(line)]));
+      }
+    }
+    i = i + 1;
+  }
+  return headers;
+}
+
+fn proxy_backend(cfg: ProxyConfig, method: string, target: string,
+                 headers: List[string], body: string) -> HttpResponse {
+  let host = cfg.backend_host + ":" + str(cfg.backend_port);
+  return http_request_ipv4_response_limits(proxy_loopback(), cfg.backend_port,
+      host, method, target, headers, body, 10000, 33554432);
+}
+
+fn proxy_handle(ref socket: file, cfg: ProxyConfig) {
+  let conn = https_conn_server_mtls(ref socket, cfg.tls_cert, cfg.tls_key,
+                                    cfg.client_ca, cfg.client_ca != "");
+  if !conn.ok {  return; }
+  let request = https_read_request_with_limits(ref conn, ref socket,
+                                               65536, 1048576, 5000);
+  if !http_request_ok(request) {
+    let empty = List[string]();
+    let response = http_response_json(400, "Bad Request",
+        "{\"success\":false,\"error\":\"bad request\"}", empty, false);
+    let ignored = https_conn_write(ref conn, ref socket, response, 5000);
+    https_conn_close(ref conn);
+    
+    return;
+  }
+  let headers = proxy_forward_headers(request.headers);
+  let response = proxy_backend(cfg, request.method, request.target,
+                               headers, request.body);
+  let out_headers = List[string]();
+  let cache = http_header_value(response.headers, "cache-control");
+  if cache != "" { http_header_add(ref out_headers, "Cache-Control", cache); }
+  if !http_response_ok(response) {
+    let error_body = "{\"success\":false,\"error\":\"backend unavailable\"}";
+    let error_response = http_response_headers(502, "Bad Gateway",
+        "application/json; charset=utf-8", out_headers, error_body, false);
+    let ignored = https_conn_write(ref conn, ref socket, error_response, 5000);
+  } else {
+    let content_type = http_header_value(response.headers, "content-type");
+    if content_type == "" { content_type = "application/json; charset=utf-8"; }
+    let out = http_response_headers(response.status, response.reason,
+        content_type, out_headers, response.body, false);
+    let ignored = https_conn_write(ref conn, ref socket, out, 5000);
+  }
+  https_conn_close(ref conn);
+  
+}
+
+fn proxy_serve(cfg: ProxyConfig) {
+  let address = proxy_loopback();
+  match net_listen(address, cfg.listen_port) {
+    Result.Ok(listener) => {
+      print("dbmesh-tls-proxy: listening on 127.0.0.1:" +
+            str(cfg.listen_port));
+      while true {
+        match net_accept(listener) {
+          Result.Ok(socket) => { proxy_handle(ref socket, cfg); close(socket); }
+          Result.Err(error) => {
+            print("dbmesh-tls-proxy: accept failed: " + error);
+            break;
+          }
+        }
+      }
+      close(listener);
+    }
+    Result.Err(error) => {
+      print("dbmesh-tls-proxy: listen failed: " + error);
+    }
+  }
+}
+
+fn main() {
+  let argv = args();
+  if len(argv) < 1 {
+    print("usage: dbmesh-tls-proxy CONFIG");
+    return;
+  }
+  let cfg = proxy_load(get(ref argv, 0));
+  if len(cfg.tls_cert) == 0 || len(cfg.tls_key) == 0 {
+    print("dbmesh-tls-proxy: tls_cert and tls_key are required");
+    return;
+  }
+  proxy_serve(cfg);
+}

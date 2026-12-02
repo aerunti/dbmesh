@@ -1,0 +1,18 @@
+[package]
+name = "dbmesh"
+version = "0.1.0"
+kind = "bin"
+
+[dependencies]
+db = "../libs/db"
+sqlite = "../libs/sqlite"
+postgres = "../libs/postgres"
+mysql = "../libs/mysql"
+http = "../libs/http"
+json = "../libs/json"
+net = "../libs/net"
+text = "../libs/text"
+fs = "../libs/fs"
+time = "../libs/time"
+crypto = "../libs/crypto"
+ed25519 = "../libs/ed25519"
