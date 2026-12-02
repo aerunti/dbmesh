@@ -1432,10 +1432,12 @@ provider e sink testados contra MariaDB 11. Edge placement implementado com `kin
 snapshot/query read-only, manifesto `role=edge` e escrita recusada.
 CDC nativo implementado por tabela publicada (`<tabela>_change_log` e triggers
 `<tabela>_cdc_*`) em SQLite, PostgreSQL e MySQL/MariaDB; o feed segue `seq` e o
-snapshot usa o mesmo watermark. Datasets genéricos read-only são configurados
-com `dataset`, `table`, `role`, `access`, `write_mode`, `primary_key` e
-`column`; publicam manifesto, schema, snapshot, query, registry e federation
-com o mesmo feed CDC, e recusam escrita/grants com `501`.
+snapshot usa o mesmo watermark. Datasets genéricos são configurados com
+`dataset`, `table`, `role`, `access`, `write_mode`, `primary_key` e `column`;
+publicam manifesto, schema, snapshot, query, registry e federation com o mesmo
+feed CDC. Com `write_mode=central-first` aceitam operações
+`<dataset>.create/update/delete` idempotentes, `expected_version` e grants
+offline; a tabela precisa publicar `id` e `version` int64.
 Daemon contínuo implementado com `sync-daemon CONFIG`, intervalo e limite de ciclos configuráveis. Status do slice: query federation read-only implementada com `POST /v1/query`
 no provider e `POST /v1/registry/query` no registry (whitelist de
 colunas/operadores, merge e limite global). Schema evolution implementado com

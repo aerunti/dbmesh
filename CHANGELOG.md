@@ -27,5 +27,8 @@ Primeira versão executável do DBMesh.
   federation próprios;
 - CDC por tabela publicada (`<tabela>_change_log` + triggers
   `<tabela>_cdc_*`) em SQLite, PostgreSQL e MySQL/MariaDB;
+- escrita central-first para datasets genéricos (`<dataset>.create/update/delete`),
+  com idempotência, `expected_version` e CDC;
+- grants offline e ingestão de outbox para datasets genéricos;
 - `SCOPE_V0_1.md` com o escopo explícito da versão;
 - E2E Linux, Windows e macOS arm64 para as funcionalidades acima.

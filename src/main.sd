@@ -1246,7 +1246,7 @@ fn dbmesh_cdc_sqlite(db: int, table: string) -> bool {
   return db_result_ok(ref del);
 }
 
-fn dbmesh_init_writer(db: int) -> bool {
+fn dbmesh_init_meta(db: int) -> bool {
   let inbox = sqlite_exec(db,
       "create table if not exists dbmesh_inbox (event_id text primary key, idempotency_key text unique, payload text, received_at text)");
   if !db_result_ok(ref inbox) { return false; }
@@ -1255,7 +1255,11 @@ fn dbmesh_init_writer(db: int) -> bool {
   if !db_result_ok(ref ops) { return false; }
   let grants = sqlite_exec(db,
       "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events integer, used_events integer, valid_from_ms integer, valid_until_ms integer, signature text)");
-  if !db_result_ok(ref grants) { return false; }
+  return db_result_ok(ref grants);
+}
+
+fn dbmesh_init_writer(db: int) -> bool {
+  if !dbmesh_init_meta(db) { return false; }
   return dbmesh_cdc_sqlite(db, "items");
 }
 
@@ -1291,6 +1295,508 @@ fn dbmesh_next_version(db: int) -> int {
   if !db_result_ok(ref result) { return 0; }
   if db_result_row_count(ref result) == 0 { return 1; }
   return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+// ------------------------------------------------- generic central-first ops
+// A generic dataset is writable when its config says write_mode=central-first.
+// Operations are named <dataset>.create/update/delete; the payload carries every
+// published non-version column and the server assigns the next version. The
+// table must publish an int64 `id` and an int64 `version` column.
+fn dbmesh_generic_op_kind(cfg: SourceConfig, op_type: string) -> string {
+  let prefix = cfg.dataset + ".";
+  if !text_starts_with(op_type, prefix) { return ""; }
+  let kind = op_type[len(prefix)..len(op_type)];
+  if kind == "create" || kind == "update" || kind == "delete" { return kind; }
+  return "";
+}
+
+fn dbmesh_operation_parse_generic(cfg: SourceConfig,
+                                  body: string) -> OperationInput {
+  let empty = OperationInput { ok: false, error: "", operation_id: "",
+      op_type: "", id: 0, name: "", price: "", has_expected: false,
+      expected_version: 0 };
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let op_idx = json_object_get(ref doc, 0, "operation_id");
+  let type_idx = json_object_get(ref doc, 0, "type");
+  let payload_idx = json_object_get(ref doc, 0, "payload");
+  if op_idx < 0 || type_idx < 0 || payload_idx < 0 {
+    empty.error = "BAD_REQUEST|operation_id, type and payload are required";
+    return empty;
+  }
+  let op_type = json_string(ref doc, type_idx);
+  let kind = dbmesh_generic_op_kind(cfg, op_type);
+  if kind == "" {
+    empty.error = "UNSUPPORTED_OPERATION|unsupported type " + op_type;
+    return empty;
+  }
+  let id_idx = json_object_get(ref doc, payload_idx, cfg.primary_key);
+  if id_idx < 0 || json_kind(ref doc, id_idx) != 3 {
+    empty.error = "BAD_REQUEST|payload." + cfg.primary_key +
+                  " must be an integer";
+    return empty;
+  }
+  if kind != "delete" {
+    let i = 0;
+    while i < len(cfg.schema_columns) {
+      let name = dbmesh_schema_name(get(ref cfg.schema_columns, i));
+      if name != "version" &&
+         json_object_get(ref doc, payload_idx, name) < 0 {
+        empty.error = "BAD_REQUEST|payload." + name + " is required";
+        return empty;
+      }
+      i = i + 1;
+    }
+  }
+  let has_expected = false;
+  let expected = 0;
+  let expected_idx = json_object_get(ref doc, payload_idx, "expected_version");
+  if expected_idx >= 0 && json_kind(ref doc, expected_idx) == 3 {
+    has_expected = true;
+    expected = json_int(ref doc, expected_idx);
+  }
+  return OperationInput { ok: true, error: "",
+      operation_id: json_string(ref doc, op_idx), op_type: op_type,
+      id: json_int(ref doc, id_idx), name: "", price: "",
+      has_expected: has_expected, expected_version: expected };
+}
+
+fn dbmesh_generic_insert_sql(cfg: SourceConfig, dialect: string) -> string {
+  let cols = "";
+  let marks = "";
+  let updates = "";
+  let i = 0;
+  while i < len(cfg.schema_columns) {
+    let name = dbmesh_schema_name(get(ref cfg.schema_columns, i));
+    if i > 0 { cols = cols + ","; marks = marks + ","; }
+    cols = cols + name;
+    if dialect == "postgres" {
+      marks = marks + "$" + str(i + 1);
+    } else {
+      marks = marks + "?";
+    }
+    if name != cfg.primary_key {
+      if len(updates) > 0 { updates = updates + ","; }
+      if dialect == "mysql" {
+        updates = updates + name + " = values(" + name + ")";
+      } else {
+        updates = updates + name + " = excluded." + name;
+      }
+    }
+    i = i + 1;
+  }
+  let sql = "insert into " + dbmesh_source_table(cfg) + " (" + cols +
+            ") values (" + marks + ")";
+  if dialect == "mysql" {
+    sql = sql + " on duplicate key update " + updates;
+  } else {
+    sql = sql + " on conflict(" + cfg.primary_key + ") do update set " +
+          updates;
+  }
+  return sql;
+}
+
+fn dbmesh_generic_params(cfg: SourceConfig, next_version: int,
+                         ref doc: JsonDoc, payload: int) -> List[DbValue] {
+  let params = List[DbValue]();
+  let i = 0;
+  while i < len(cfg.schema_columns) {
+    let name = dbmesh_schema_name(get(ref cfg.schema_columns, i));
+    if name == "version" {
+      push(ref params, db_int(next_version));
+    } else {
+      push(ref params, dbmesh_json_db_value(ref doc,
+          json_object_get(ref doc, payload, name)));
+    }
+    i = i + 1;
+  }
+  return params;
+}
+
+fn dbmesh_generic_current_sqlite(db: int, cfg: SourceConfig,
+                                 id: int) -> int {
+  let params = List[DbValue]();
+  push(ref params, db_int(id));
+  let result = sqlite_run(db,
+      "select version from " + dbmesh_source_table(cfg) + " where " +
+      cfg.primary_key + " = ?", params);
+  if !db_result_ok(ref result) { return -1; }
+  if db_result_row_count(ref result) == 0 { return -1; }
+  return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+fn dbmesh_generic_next_sqlite(db: int, cfg: SourceConfig) -> int {
+  let result = sqlite_query(db,
+      "select coalesce(max(version), 0) + 1 from " +
+      dbmesh_source_table(cfg));
+  if !db_result_ok(ref result) { return 1; }
+  if db_result_row_count(ref result) == 0 { return 1; }
+  let next = db_as_int(db_result_value(ref result, 0, 0));
+  if next < 1 { return 1; }
+  return next;
+}
+
+fn dbmesh_generic_apply_sqlite(db: int, cfg: SourceConfig,
+                               input: OperationInput, payload: int,
+                               ref doc: JsonDoc) -> Result[string, string] {
+  let kind = dbmesh_generic_op_kind(cfg, input.op_type);
+  let current = dbmesh_generic_current_sqlite(db, cfg, input.id);
+  if input.has_expected {
+    let current_value = 0;
+    if current >= 0 { current_value = current; }
+    if input.expected_version != current_value {
+      return Result.Err("CONFLICT|expected version " +
+          str(input.expected_version) + " but current version is " +
+          str(current_value));
+    }
+  }
+  if kind == "delete" {
+    if current < 0 { return Result.Err("NOT_FOUND|row not found"); }
+    let params = List[DbValue]();
+    push(ref params, db_int(input.id));
+    let result = sqlite_run(db,
+        "delete from " + dbmesh_source_table(cfg) + " where " +
+        cfg.primary_key + " = ?", params);
+    if !db_result_ok(ref result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+    }
+    return Result.Ok("{\"deleted\":true,\"version\":" + str(current) + "}");
+  }
+  let next = dbmesh_generic_next_sqlite(db, cfg);
+  let params = dbmesh_generic_params(cfg, next, ref doc, payload);
+  let result = sqlite_run(db, dbmesh_generic_insert_sql(cfg, "sqlite"),
+                          params);
+  if !db_result_ok(ref result) {
+    return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+  }
+  return Result.Ok("{\"id\":" + str(input.id) + ",\"version\":" +
+                   str(next) + "}");
+}
+
+fn dbmesh_operation_generic_sqlite(db: int, cfg: SourceConfig,
+                                   body: string) -> string {
+  let input = dbmesh_operation_parse_generic(cfg, body);
+  if !input.ok { return dbmesh_operation_error_response(input.error); }
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let payload = json_object_get(ref doc, 0, "payload");
+  let hash = dbmesh_sha256_hex(body);
+  let params = List[DbValue]();
+  push(ref params, db_text(input.operation_id));
+  let existing = sqlite_run(db,
+      "select status, result, request_hash from dbmesh_operations where operation_id = ?",
+      params);
+  if !db_result_ok(ref existing) {
+    return dbmesh_error_response(500, "QUERY_ERROR",
+                                 db_result_error(ref existing));
+  }
+  if db_result_row_count(ref existing) > 0 {
+    if db_as_text(db_result_value(ref existing, 0, 2)) != hash {
+      return dbmesh_operation_conflict();
+    }
+    return dbmesh_operation_duplicate(input.operation_id,
+        db_as_text(db_result_value(ref existing, 0, 1)));
+  }
+  let begun = sqlite_exec(db, "begin immediate");
+  if !db_result_ok(ref begun) {
+    return dbmesh_error_response(500, "QUERY_ERROR",
+                                 db_result_error(ref begun));
+  }
+  match dbmesh_generic_apply_sqlite(db, cfg, input, payload, ref doc) {
+    Result.Ok(result) => {
+      let insert_params = List[DbValue]();
+      push(ref insert_params, db_text(input.operation_id));
+      push(ref insert_params, db_text(input.op_type));
+      push(ref insert_params, db_text(hash));
+      push(ref insert_params, db_text("confirmed"));
+      push(ref insert_params, db_text(result));
+      push(ref insert_params, db_text(str(dbmesh_wall_ms())));
+      let recorded = sqlite_run(db,
+          "insert into dbmesh_operations (operation_id, op_type, request_hash, status, result, created_at) values (?, ?, ?, ?, ?, ?)",
+          insert_params);
+      if !db_result_ok(ref recorded) {
+        let ignored = sqlite_exec(db, "rollback");
+        return dbmesh_error_response(500, "QUERY_ERROR",
+                                     db_result_error(ref recorded));
+      }
+      let committed = sqlite_exec(db, "commit");
+      if !db_result_ok(ref committed) {
+        let ignored = sqlite_exec(db, "rollback");
+        return dbmesh_error_response(500, "QUERY_ERROR",
+                                     db_result_error(ref committed));
+      }
+      return dbmesh_operation_confirmed(input.operation_id, result);
+    }
+    Result.Err(error) => {
+      let ignored = sqlite_exec(db, "rollback");
+      return dbmesh_operation_error_response(error);
+    }
+  }
+}
+
+fn dbmesh_generic_current_pg(ref socket: file, cfg: SourceConfig,
+                             id: int) -> int {
+  let params = List[DbValue]();
+  push(ref params, db_int(id));
+  let result = pg_run(ref socket,
+      "select version from " + dbmesh_source_table(cfg) + " where " +
+      cfg.primary_key + " = $1", params);
+  if !db_result_ok(ref result) { return -1; }
+  if db_result_row_count(ref result) == 0 { return -1; }
+  return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+fn dbmesh_generic_next_pg(ref socket: file, cfg: SourceConfig) -> int {
+  let result = pg_query(ref socket,
+      "select coalesce(max(version), 0) + 1 from " +
+      dbmesh_source_table(cfg));
+  if !db_result_ok(ref result) { return 1; }
+  if db_result_row_count(ref result) == 0 { return 1; }
+  let next = db_as_int(db_result_value(ref result, 0, 0));
+  if next < 1 { return 1; }
+  return next;
+}
+
+fn dbmesh_generic_apply_pg(ref socket: file, cfg: SourceConfig,
+                           input: OperationInput, payload: int,
+                           ref doc: JsonDoc) -> Result[string, string] {
+  let kind = dbmesh_generic_op_kind(cfg, input.op_type);
+  let current = dbmesh_generic_current_pg(ref socket, cfg, input.id);
+  if input.has_expected {
+    let current_value = 0;
+    if current >= 0 { current_value = current; }
+    if input.expected_version != current_value {
+      return Result.Err("CONFLICT|expected version " +
+          str(input.expected_version) + " but current version is " +
+          str(current_value));
+    }
+  }
+  if kind == "delete" {
+    if current < 0 { return Result.Err("NOT_FOUND|row not found"); }
+    let params = List[DbValue]();
+    push(ref params, db_int(input.id));
+    let result = pg_run(ref socket,
+        "delete from " + dbmesh_source_table(cfg) + " where " +
+        cfg.primary_key + " = $1", params);
+    if !db_result_ok(ref result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+    }
+    return Result.Ok("{\"deleted\":true,\"version\":" + str(current) + "}");
+  }
+  let next = dbmesh_generic_next_pg(ref socket, cfg);
+  let params = dbmesh_generic_params(cfg, next, ref doc, payload);
+  let result = pg_run(ref socket, dbmesh_generic_insert_sql(cfg, "postgres"),
+                      params);
+  if !db_result_ok(ref result) {
+    return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+  }
+  return Result.Ok("{\"id\":" + str(input.id) + ",\"version\":" +
+                   str(next) + "}");
+}
+
+fn dbmesh_operation_generic_pg(cfg: SourceConfig, body: string) -> string {
+  let input = dbmesh_operation_parse_generic(cfg, body);
+  if !input.ok { return dbmesh_operation_error_response(input.error); }
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let payload = json_object_get(ref doc, 0, "payload");
+  let hash = dbmesh_sha256_hex(body);
+  match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                   cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_response(503, "CONNECT_ERROR", "postgres: " + error);
+    }
+    Result.Ok(socket) => {
+      let begun = pg_query(ref socket, "begin");
+      if !db_result_ok(ref begun) {
+        pg_close(socket);
+        return dbmesh_db_error_response("postgres begin: ", begun);
+      }
+      let ex_params = List[DbValue]();
+      push(ref ex_params, db_text(input.operation_id));
+      let existing = pg_run(ref socket,
+          "select status, result, request_hash from dbmesh_operations where operation_id = $1",
+          ex_params);
+      if !db_result_ok(ref existing) {
+        let ignored = pg_query(ref socket, "rollback");
+        pg_close(socket);
+        return dbmesh_db_error_response("postgres: ", existing);
+      }
+      if db_result_row_count(ref existing) > 0 {
+        let stored_result = db_as_text(db_result_value(ref existing, 0, 1));
+        let stored_hash = db_as_text(db_result_value(ref existing, 0, 2));
+        let ignored = pg_query(ref socket, "rollback");
+        pg_close(socket);
+        if stored_hash != hash { return dbmesh_operation_conflict(); }
+        return dbmesh_operation_duplicate(input.operation_id, stored_result);
+      }
+      match dbmesh_generic_apply_pg(ref socket, cfg, input, payload, ref doc) {
+        Result.Err(error) => {
+          let ignored = pg_query(ref socket, "rollback");
+          pg_close(socket);
+          return dbmesh_operation_error_response(error);
+        }
+        Result.Ok(result) => {
+          let params = List[DbValue]();
+          push(ref params, db_text(input.operation_id));
+          push(ref params, db_text(input.op_type));
+          push(ref params, db_text(hash));
+          push(ref params, db_text("confirmed"));
+          push(ref params, db_text(result));
+          push(ref params, db_text(str(dbmesh_wall_ms())));
+          let recorded = pg_run(ref socket,
+              "insert into dbmesh_operations (operation_id, op_type, request_hash, status, result, created_at) values ($1, $2, $3, $4, $5, $6)",
+              params);
+          if !db_result_ok(ref recorded) {
+            let ignored = pg_query(ref socket, "rollback");
+            pg_close(socket);
+            return dbmesh_db_error_response("postgres: ", recorded);
+          }
+          let committed = pg_query(ref socket, "commit");
+          if !db_result_ok(ref committed) {
+            let ignored = pg_query(ref socket, "rollback");
+            pg_close(socket);
+            return dbmesh_db_error_response("postgres commit: ", committed);
+          }
+          pg_close(socket);
+          return dbmesh_operation_confirmed(input.operation_id, result);
+        }
+      }
+    }
+  }
+}
+
+fn dbmesh_generic_current_mysql(ref socket: file, cfg: SourceConfig,
+                                id: int) -> int {
+  let params = List[DbValue]();
+  push(ref params, db_int(id));
+  let result = mysql_run(ref socket,
+      "select version from " + dbmesh_source_table(cfg) + " where " +
+      cfg.primary_key + " = ?", params);
+  if !db_result_ok(ref result) { return -1; }
+  if db_result_row_count(ref result) == 0 { return -1; }
+  return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+fn dbmesh_generic_next_mysql(ref socket: file, cfg: SourceConfig) -> int {
+  let result = mysql_query(ref socket,
+      "select coalesce(max(version), 0) + 1 from " +
+      dbmesh_source_table(cfg));
+  if !db_result_ok(ref result) { return 1; }
+  if db_result_row_count(ref result) == 0 { return 1; }
+  let next = db_as_int(db_result_value(ref result, 0, 0));
+  if next < 1 { return 1; }
+  return next;
+}
+
+fn dbmesh_generic_apply_mysql(ref socket: file, cfg: SourceConfig,
+                              input: OperationInput, payload: int,
+                              ref doc: JsonDoc) -> Result[string, string] {
+  let kind = dbmesh_generic_op_kind(cfg, input.op_type);
+  let current = dbmesh_generic_current_mysql(ref socket, cfg, input.id);
+  if input.has_expected {
+    let current_value = 0;
+    if current >= 0 { current_value = current; }
+    if input.expected_version != current_value {
+      return Result.Err("CONFLICT|expected version " +
+          str(input.expected_version) + " but current version is " +
+          str(current_value));
+    }
+  }
+  if kind == "delete" {
+    if current < 0 { return Result.Err("NOT_FOUND|row not found"); }
+    let params = List[DbValue]();
+    push(ref params, db_int(input.id));
+    let result = mysql_run(ref socket,
+        "delete from " + dbmesh_source_table(cfg) + " where " +
+        cfg.primary_key + " = ?", params);
+    if !db_result_ok(ref result) {
+      return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+    }
+    return Result.Ok("{\"deleted\":true,\"version\":" + str(current) + "}");
+  }
+  let next = dbmesh_generic_next_mysql(ref socket, cfg);
+  let params = dbmesh_generic_params(cfg, next, ref doc, payload);
+  let result = mysql_run(ref socket, dbmesh_generic_insert_sql(cfg, "mysql"),
+                         params);
+  if !db_result_ok(ref result) {
+    return Result.Err("QUERY_ERROR|" + db_result_error(ref result));
+  }
+  return Result.Ok("{\"id\":" + str(input.id) + ",\"version\":" +
+                   str(next) + "}");
+}
+
+fn dbmesh_operation_generic_mysql(cfg: SourceConfig, body: string) -> string {
+  let input = dbmesh_operation_parse_generic(cfg, body);
+  if !input.ok { return dbmesh_operation_error_response(input.error); }
+  let doc = json_new();
+  json_parse_into(ref doc, body);
+  let payload = json_object_get(ref doc, 0, "payload");
+  let hash = dbmesh_sha256_hex(body);
+  match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
+                      cfg.database) {
+    Result.Err(error) => {
+      return dbmesh_error_response(503, "CONNECT_ERROR", "mysql: " + error);
+    }
+    Result.Ok(socket) => {
+      let begun = mysql_query(ref socket, "begin");
+      if !db_result_ok(ref begun) {
+        mysql_close(socket);
+        return dbmesh_db_error_response("mysql begin: ", begun);
+      }
+      let ex_params = List[DbValue]();
+      push(ref ex_params, db_text(input.operation_id));
+      let existing = mysql_run(ref socket,
+          "select status, result, request_hash from dbmesh_operations where operation_id = ?",
+          ex_params);
+      if !db_result_ok(ref existing) {
+        let ignored = mysql_query(ref socket, "rollback");
+        mysql_close(socket);
+        return dbmesh_db_error_response("mysql: ", existing);
+      }
+      if db_result_row_count(ref existing) > 0 {
+        let stored_result = db_as_text(db_result_value(ref existing, 0, 1));
+        let stored_hash = db_as_text(db_result_value(ref existing, 0, 2));
+        let ignored = mysql_query(ref socket, "rollback");
+        mysql_close(socket);
+        if stored_hash != hash { return dbmesh_operation_conflict(); }
+        return dbmesh_operation_duplicate(input.operation_id, stored_result);
+      }
+      match dbmesh_generic_apply_mysql(ref socket, cfg, input, payload,
+                                       ref doc) {
+        Result.Err(error) => {
+          let ignored = mysql_query(ref socket, "rollback");
+          mysql_close(socket);
+          return dbmesh_operation_error_response(error);
+        }
+        Result.Ok(result) => {
+          let params = List[DbValue]();
+          push(ref params, db_text(input.operation_id));
+          push(ref params, db_text(input.op_type));
+          push(ref params, db_text(hash));
+          push(ref params, db_text("confirmed"));
+          push(ref params, db_text(result));
+          push(ref params, db_text(str(dbmesh_wall_ms())));
+          let recorded = mysql_run(ref socket,
+              "insert into dbmesh_operations (operation_id, op_type, request_hash, status, result, created_at) values (?, ?, ?, ?, ?, ?)",
+              params);
+          if !db_result_ok(ref recorded) {
+            let ignored = mysql_query(ref socket, "rollback");
+            mysql_close(socket);
+            return dbmesh_db_error_response("mysql: ", recorded);
+          }
+          let committed = mysql_query(ref socket, "commit");
+          if !db_result_ok(ref committed) {
+            let ignored = mysql_query(ref socket, "rollback");
+            mysql_close(socket);
+            return dbmesh_db_error_response("mysql commit: ", committed);
+          }
+          mysql_close(socket);
+          return dbmesh_operation_confirmed(input.operation_id, result);
+        }
+      }
+    }
+  }
 }
 
 fn dbmesh_operation_parse(body: string) -> OperationInput {
@@ -1580,6 +2086,7 @@ fn dbmesh_op_apply_pg(ref socket: file,
 }
 
 fn dbmesh_operation_pg(cfg: SourceConfig, body: string) -> string {
+  if cfg.dataset != "items" { return dbmesh_operation_generic_pg(cfg, body); }
   let input = dbmesh_operation_parse(body);
   if !input.ok { return dbmesh_operation_error_response(input.error); }
   let hash = dbmesh_sha256_hex(body);
@@ -1708,6 +2215,9 @@ fn dbmesh_op_apply_mysql(ref socket: file,
 }
 
 fn dbmesh_operation_mysql(cfg: SourceConfig, body: string) -> string {
+  if cfg.dataset != "items" {
+    return dbmesh_operation_generic_mysql(cfg, body);
+  }
   let input = dbmesh_operation_parse(body);
   if !input.ok { return dbmesh_operation_error_response(input.error); }
   let hash = dbmesh_sha256_hex(body);
@@ -2816,6 +3326,14 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     if cfg.dataset == "items" {
       operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"}]";
       offline = "{\"requires_grant\":true,\"max_events\":100}";
+    } else if cfg.write_mode == "central-first" {
+      let create_type = cfg.dataset + ".create";
+      let update_type = cfg.dataset + ".update";
+      let delete_type = cfg.dataset + ".delete";
+      operations = "[{\"type\":" + dbmesh_json_quote(create_type) +
+          "},{\"type\":" + dbmesh_json_quote(update_type) +
+          "},{\"type\":" + dbmesh_json_quote(delete_type) + "}]";
+      offline = "{\"requires_grant\":true,\"max_events\":100}";
     }
     if cfg.kind == "edge" {
       role = "edge";
@@ -2885,7 +3403,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/outbox" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
-    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+    } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
           "this dataset does not accept writes");
     } else if wdb != 0 {
@@ -2901,11 +3419,15 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/operations" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
-    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+    } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
           "this dataset does not accept writes");
     } else if wdb != 0 {
-      response = dbmesh_operation(wdb, request.body);
+      if cfg.dataset == "items" {
+        response = dbmesh_operation(wdb, request.body);
+      } else {
+        response = dbmesh_operation_generic_sqlite(wdb, cfg, request.body);
+      }
     } else if cfg.kind == "postgres" {
       response = dbmesh_operation_pg(cfg, request.body);
     } else if cfg.kind == "mysql" {
@@ -2917,7 +3439,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/offline-grants" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
-    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+    } else if cfg.write_mode != "central-first" {
       response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
           "this dataset does not accept grants");
     } else if wdb != 0 {
@@ -4124,6 +4646,14 @@ fn dbmesh_serve(config_path: string) {
       if !installed || !dbmesh_probe_table(cfg) {
         print("dbmesh: dataset table is not readable: " + cfg.dataset);
         return;
+      }
+      if cfg.write_mode == "central-first" {
+        wdb = sqlite_open(cfg.sqlite);
+        if wdb == 0 || !dbmesh_init_meta(wdb) {
+          print("dbmesh: cannot open writer: " + sqlite_open_error());
+          if wdb != 0 { sqlite_close(wdb); }
+          return;
+        }
       }
     }
   } else if cfg.kind == "postgres" || cfg.kind == "mysql" {

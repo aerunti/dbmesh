@@ -24,7 +24,7 @@ datasets publicados com schema e operações declaradas.
 | Autenticação | Bearer token / `X-DBMesh-Key` |
 | Leitura | manifesto, schema, snapshot paginado, change feed CDC, query read-only |
 | CDC | change log + triggers por tabela publicada nos quatro sources |
-| Datasets | `items` com escrita e datasets genéricos read-only com CDC (`catalog`, ...) |
+| Datasets | `items` e datasets genéricos com escrita central-first e CDC (`catalog`, ...) |
 | Escrita | `POST /v1/operations` central-first, idempotente, `expected_version` |
 | Offline | grants HMAC-SHA256 ou Ed25519, allowlist, validade, `max_events` |
 | Outbox | lease, retry com backoff, dead-letter, assinatura por evento |
@@ -182,6 +182,9 @@ bash tests/generic-dataset-e2e.sh /caminho/seedc
 bash tests/generic-cdc-e2e.sh sqlite /caminho/seedc
 bash tests/generic-cdc-e2e.sh postgres /caminho/seedc
 bash tests/generic-cdc-e2e.sh mysql /caminho/seedc
+bash tests/generic-write-e2e.sh sqlite /caminho/seedc
+bash tests/generic-write-e2e.sh postgres /caminho/seedc
+bash tests/generic-write-e2e.sh mysql /caminho/seedc
 bash tests/mariadb-e2e.sh /caminho/seedc
 bash tests/outbox-lease-e2e.sh sqlite /caminho/seedc
 bash tests/registry-e2e.sh /caminho/seedc
@@ -202,6 +205,7 @@ Windows:
 pwsh -File tests/e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
+pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\caminho\seedc.exe
 ```
 
@@ -212,8 +216,8 @@ tabelas; veja [INSTALL.md](INSTALL.md).
 
 - O dataset `items` tem handlers `item.create/update/delete`; handlers de
   domínio arbitrários ainda não existem.
-- Datasets genéricos são read-only: publicam snapshot e CDC, mas recusam
-  operações e grants com `501`.
+- Datasets genéricos graváveis exigem `write_mode=central-first` e colunas
+  `id` (int64) e `version` (int64); o payload leva as demais colunas.
 - O snapshot é construído em memória antes do streaming; há limite por rota.
 - mTLS é terminado por um processo separado (`dbmesh-tls-proxy`), não pelo
   binário principal.

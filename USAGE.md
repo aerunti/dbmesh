@@ -147,7 +147,7 @@ provider=p2|127.0.0.1:18590|secret|10
 metrics_outbox_db=/var/lib/dbmesh/sink.db
 ```
 
-### 1.9 Dataset genérico read-only
+### 1.8 Dataset genérico
 
 ```ini
 kind=sqlite
@@ -168,12 +168,27 @@ column=version|int64
 ```
 
 O provider publica `/v1/datasets/catalog/{schema,snapshot,changes}` e
-`/v1/query`. O manifesto sai com `role=reference`, `write_mode=none`,
-`operations=[]` e `sync.feed=poll`. Cada tabela ganha
-`<tabela>_change_log` e triggers `<tabela>_cdc_*`; o consumer aplica snapshot e
-mudanças incrementalmente. Escritas/grants continuam restritos a `items`.
+`/v1/query`. Com `role=reference`/`write_mode=none` o manifesto sai com
+`operations=[]`; cada tabela ganha `<tabela>_change_log` e triggers
+`<tabela>_cdc_*`, e o consumer aplica snapshot e mudanças incrementalmente.
 
-### 1.8 Ed25519
+Para aceitar escrita central-first, troque `role=production` e
+`write_mode=central-first` e configure `grant_secret` (ou chaves Ed25519). As
+operações são `<dataset>.create/update/delete` e o payload leva todas as colunas
+publicadas exceto `version`:
+
+```sh
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  -d '{"operation_id":"c-1","type":"catalog.create",
+       "payload":{"id":3,"sku":"C-3","name":"gamma","price":"30.00"}}' \
+  http://127.0.0.1:18593/v1/operations
+```
+
+O servidor atribui `version`, aplica idempotência por `operation_id` e aceita
+`expected_version` no payload. Grants offline usam `allowed_operations` com os
+mesmos nomes. A tabela precisa publicar `id` (int64) e `version` (int64).
+
+### 1.9 Ed25519
 
 ```ini
 signature_scheme=ed25519

@@ -54,6 +54,9 @@
   escrita/grants;
 - CDC por tabela publicada: `<tabela>_change_log` e triggers `<tabela>_cdc_*`
   em SQLite, PostgreSQL e MySQL/MariaDB, com cursor em `seq`;
+- escrita central-first em datasets genéricos: `<dataset>.create/update/delete`,
+  idempotência, `expected_version`, versão atribuída pelo servidor e CDC;
+- grants offline e outbox para datasets genéricos, com allowlist por operação;
 
 - consumer CLI;
 - manifesto `dbmesh/manifest/v1` com dataset `items`;
@@ -148,6 +151,10 @@
 - `tests/generic-cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e
   `tests/generic-cdc-e2e.ps1` - change log/triggers por tabela, insert/update/
   delete e ausência de replay para um dataset genérico;
+- `tests/generic-write-e2e.sh` (SQLite/PostgreSQL/MySQL) e
+  `tests/generic-write-e2e.ps1` - operações central-first em dataset genérico,
+  idempotência, `expected_version`, delete, CDC, grant offline, allowlist e
+  limite de eventos;
 - `tests/cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e `tests/cdc-e2e.ps1` -
   triggers, sequência do change log, upsert/update/delete e ausência de replay;
 - `tests/daemon-e2e.sh` / `tests/daemon-e2e.ps1` - daemon com ciclos
@@ -402,7 +409,28 @@ bash tests/generic-cdc-e2e.sh sqlite /Users/x/fake-seedc.sh
 Windows:
 pwsh -File tests/generic-cdc-e2e.ps1
 => ok
+
+pwsh -File tests/generic-write-e2e.ps1
+=> ok
 ```
+
+### Escrita central-first em dataset genérico
+
+```text
+Linux:
+bash tests/generic-write-e2e.sh sqlite /root/seedlang/.build/seedc
+=> ok (sqlite generic-write)
+
+bash tests/generic-write-e2e.sh postgres /root/seedlang/.build/seedc
+=> ok (postgres generic-write)
+
+bash tests/generic-write-e2e.sh mysql /root/seedlang/.build/seedc
+=> ok (mysql generic-write)
+```
+
+Um dataset `catalog` com `write_mode=central-first` aceita
+`catalog.create/update/delete`, aplica idempotência e `expected_version`, grava
+o CDC correspondente e emite grants offline restritos por operação.
 
 Um dataset genérico publica `role=reference`, `write_mode=none`, feed `poll` e
 recebe seu próprio change log; escritas/grants continuam restritos a `items`.
@@ -432,7 +460,6 @@ adulada/ausente e consumo de `max_events`.
 - itens de expansão da Fase 6: expansão para outros bancos além de
   MariaDB.
 - handlers de domínio além de `item.create/update/delete`.
-- escrita/grants em datasets genéricos (hoje read-only, `501`).
 
 ### HTTP(S)
 

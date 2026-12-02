@@ -13,8 +13,8 @@ explicitamente fora do escopo.
 | Manifesto, auth Bearer, snapshot paginado | entregue |
 | Snapshot chunked acima de 10 MiB, limite por rota | entregue |
 | Change feed CDC com triggers nativos | entregue por tabela publicada (`items` e datasets genéricos) |
-| Operations central-first, idempotência e `expected_version` | entregue para `items` |
-| Grants offline HMAC-SHA256/Ed25519, allowlist, validade e limite | entregue para `items` |
+| Operations central-first, idempotência e `expected_version` | entregue para `items` e datasets genéricos (`<dataset>.create/update/delete`) |
+| Grants offline HMAC-SHA256/Ed25519, allowlist, validade e limite | entregue para `items` e datasets genéricos |
 | Outbox com lease, retry, backoff e dead-letter | entregue |
 | Assinatura por evento | entregue |
 | Registry/index metadata-only, busca, `trust`/`rank`/`min_trust` | entregue |
@@ -24,7 +24,7 @@ explicitamente fora do escopo.
 | Rate limit, CORS, `/ready`, `/metrics` | entregue |
 | Daemon contínuo e edge placement | entregue |
 | `sleep_ms` portátil no compilador | entregue em 0.1.5-alpha |
-| Publicação de datasets genéricos read-only | entregue (0.1.x) |
+| Publicação de datasets genéricos (read-only e central-first) | entregue (0.1.x) |
 
 ### Datasets genéricos (0.1.x)
 
@@ -47,14 +47,35 @@ column=version|int64
 Rotas: `/v1/datasets/catalog/schema`, `/snapshot`, `/changes`, `/v1/query`,
 manifesto e registry/federation. Cada tabela publicada ganha
 `<tabela>_change_log` e triggers `<tabela>_cdc_*`; o feed é `poll` e o consumer
-aplica mudanças incrementalmente. Escritas e grants continuam restritos ao
-dataset `items`.
+aplica mudanças incrementalmente.
+
+Um dataset genérico também pode ser gravável:
+
+```ini
+dataset=catalog
+table=catalog
+role=production
+write_mode=central-first
+grant_secret=segredo-hmac
+column=id|int64
+column=sku|text
+column=name|text
+column=price|text
+column=version|int64
+```
+
+- operações `<dataset>.create`, `<dataset>.update` e `<dataset>.delete` em
+  `POST /v1/operations`, idempotentes, com `expected_version` opcional;
+- o payload carrega todas as colunas publicadas exceto `version`; o servidor
+  atribui a próxima versão;
+- grants offline e ingestão de outbox funcionam com `allowed_operations` do
+  dataset;
+- a tabela precisa publicar colunas `id` (int64) e `version` (int64).
 
 ## Fora do escopo da 0.1
 
-- Handlers de domínio arbitrários (ex.: `order.create`, `invoice.pay`); a 0.1
-  mantém `item.create/update/delete`.
-- Escrita offline/central-first em datasets genéricos.
+- Handlers de domínio além de create/update/delete: `items` usa
+  `item.create/update/delete` e datasets genéricos usam `<dataset>.*`.
 - Sharding, rebalanceamento e 2PC global.
 - Bancos além de SQLite, PostgreSQL, MySQL e MariaDB.
 - Federation com mais de dois datasets em um join, subqueries ou SQL
@@ -66,8 +87,9 @@ dataset `items`.
 ## Critérios de aceite da 0.1
 
 - `tests/e2e.sh`/`e2e.ps1` verdes em Linux, Windows e macOS arm64.
-- `tests/generic-dataset-e2e.sh` e `generic-cdc-e2e.sh` verdes em Linux
-  (SQLite/PostgreSQL/MySQL) e macOS; `generic-cdc-e2e.ps1` no Windows.
+- `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh` e `generic-write-e2e.sh`
+  verdes em Linux (SQLite/PostgreSQL/MySQL) e macOS; `generic-cdc-e2e.ps1` e
+  `generic-write-e2e.ps1` no Windows.
 - `tests/cdc-e2e.sh` verde em SQLite, PostgreSQL e MySQL.
 - `tests/mariadb-e2e.sh` verde.
 - Release `0.1.5-alpha` publicada com `clock_epoch_ms` e `sleep_ms`.
