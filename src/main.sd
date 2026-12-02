@@ -749,6 +749,7 @@ fn dbmesh_route_label(method: string, path: string) -> string {
   if path == "/v1/health" || path == "/v1/registry/health" { return "health"; }
   if path == "/v1/ready" || path == "/v1/registry/ready" { return "ready"; }
   if path == "/v1/metrics" || path == "/v1/registry/metrics" { return "metrics"; }
+  if path == "/v1/audit" || path == "/v1/registry/audit" { return "audit"; }
   if path == "/v1/manifest" { return "manifest"; }
   if path == "/.well-known/dbmesh.json" { return "well_known"; }
   if text_starts_with(path, "/v1/datasets/") {
@@ -1530,7 +1531,9 @@ fn dbmesh_init_meta(db: int) -> bool {
       "alter table dbmesh_grants add column max_total_value integer default 0");
   let a3 = sqlite_exec(db,
       "alter table dbmesh_grants add column used_value integer default 0");
-  return true;
+  let audit = sqlite_exec(db,
+      "create table if not exists dbmesh_audit (audit_id integer primary key autoincrement, ts_ms integer, actor text, action text, grant_id text, device_id text, event_id text, detail text)");
+  return db_result_ok(ref audit);
 }
 
 fn dbmesh_init_writer(db: int) -> bool {
@@ -1547,6 +1550,109 @@ fn dbmesh_now_ms() -> int {
 
 fn dbmesh_wall_ms() -> int {
   return time_now_ms();
+}
+
+fn dbmesh_audit_log(role: string, action: string, grant_id: string,
+                      device_id: string, event_id: string,
+                      detail: string) {
+  print("{\"ts_ms\":" + str(dbmesh_wall_ms()) +
+        ",\"role\":" + dbmesh_json_quote(role) +
+        ",\"kind\":\"audit\"" +
+        ",\"action\":" + dbmesh_json_quote(action) +
+        ",\"grant_id\":" + dbmesh_json_quote(grant_id) +
+        ",\"device_id\":" + dbmesh_json_quote(device_id) +
+        ",\"event_id\":" + dbmesh_json_quote(event_id) +
+        ",\"detail\":" + dbmesh_json_quote(detail) + "}");
+}
+
+fn dbmesh_audit_insert_sqlite(role: string, db: int, actor: string,
+                              action: string, grant_id: string,
+                              device_id: string, event_id: string,
+                              detail: string) -> bool {
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  push(ref params, db_text(actor));
+  push(ref params, db_text(action));
+  push(ref params, db_text(grant_id));
+  push(ref params, db_text(device_id));
+  push(ref params, db_text(event_id));
+  push(ref params, db_text(detail));
+  let result = sqlite_run(db,
+      "insert into dbmesh_audit (ts_ms, actor, action, grant_id, device_id, event_id, detail) values (?, ?, ?, ?, ?, ?, ?)",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: audit insert failed: " + db_result_error(ref result));
+    return false;
+  }
+  dbmesh_audit_log(role, action, grant_id, device_id, event_id, detail);
+  return true;
+}
+
+fn dbmesh_audit_insert_pg(role: string, ref socket: file, actor: string,
+                          action: string, grant_id: string,
+                          device_id: string, event_id: string,
+                          detail: string) {
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  push(ref params, db_text(actor));
+  push(ref params, db_text(action));
+  push(ref params, db_text(grant_id));
+  push(ref params, db_text(device_id));
+  push(ref params, db_text(event_id));
+  push(ref params, db_text(detail));
+  let result = pg_run(ref socket,
+      "insert into dbmesh_audit (ts_ms, actor, action, grant_id, device_id, event_id, detail) values ($1, $2, $3, $4, $5, $6, $7)",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: audit insert failed: " + db_result_error(ref result));
+    return;
+  }
+  dbmesh_audit_log(role, action, grant_id, device_id, event_id, detail);
+}
+
+fn dbmesh_audit_insert_mysql(role: string, ref socket: file, actor: string,
+                             action: string, grant_id: string,
+                             device_id: string, event_id: string,
+                             detail: string) {
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  push(ref params, db_text(actor));
+  push(ref params, db_text(action));
+  push(ref params, db_text(grant_id));
+  push(ref params, db_text(device_id));
+  push(ref params, db_text(event_id));
+  push(ref params, db_text(detail));
+  let result = mysql_run(ref socket,
+      "insert into dbmesh_audit (ts_ms, actor, action, grant_id, device_id, event_id, detail) values (?, ?, ?, ?, ?, ?, ?)",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: audit insert failed: " + db_result_error(ref result));
+    return;
+  }
+  dbmesh_audit_log(role, action, grant_id, device_id, event_id, detail);
+}
+
+fn dbmesh_audit_insert_cfg(role: string, cfg: SourceConfig, actor: string,
+                           action: string, grant_id: string,
+                           device_id: string, event_id: string,
+                           detail: string) -> bool {
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  push(ref params, db_text(actor));
+  push(ref params, db_text(action));
+  push(ref params, db_text(grant_id));
+  push(ref params, db_text(device_id));
+  push(ref params, db_text(event_id));
+  push(ref params, db_text(detail));
+  let result = dbmesh_sink_exec(cfg,
+      "insert into dbmesh_audit (ts_ms, actor, action, grant_id, device_id, event_id, detail) values (?, ?, ?, ?, ?, ?, ?)",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: audit insert failed: " + db_result_error(ref result));
+    return false;
+  }
+  dbmesh_audit_log(role, action, grant_id, device_id, event_id, detail);
+  return true;
 }
 
 fn dbmesh_sha256_hex(text: string) -> string {
@@ -2886,6 +2992,8 @@ fn dbmesh_issue_grant(wdb: int, cfg: SourceConfig, body: string) -> string {
   if !db_result_ok(ref stored) {
     return dbmesh_db_error_response("sqlite grant: ", stored);
   }
+  let ignored_audit = dbmesh_audit_insert_sqlite("provider", wdb, "issuer",
+      "grant.issued", input.grant_id, input.device_id, "", "");
   return dbmesh_grant_response(input);
 }
 
@@ -2908,10 +3016,13 @@ fn dbmesh_issue_grant_pg(cfg: SourceConfig, body: string) -> string {
       let stored = pg_run(ref socket,
           "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, max_value, max_total_value, used_value, valid_from_ms, valid_until_ms, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict(grant_id) do update set device_id = excluded.device_id, allowed_ops = excluded.allowed_ops, max_events = excluded.max_events, used_events = 0, max_value = excluded.max_value, max_total_value = excluded.max_total_value, used_value = 0, valid_from_ms = excluded.valid_from_ms, valid_until_ms = excluded.valid_until_ms, signature = excluded.signature",
           params);
-      pg_close(socket);
       if !db_result_ok(ref stored) {
+        pg_close(socket);
         return dbmesh_db_error_response("postgres grant: ", stored);
       }
+      dbmesh_audit_insert_pg("provider", ref socket, "issuer",
+          "grant.issued", input.grant_id, input.device_id, "", "");
+      pg_close(socket);
       return dbmesh_grant_response(input);
     }
   }
@@ -2936,10 +3047,13 @@ fn dbmesh_issue_grant_mysql(cfg: SourceConfig, body: string) -> string {
       let stored = mysql_run(ref socket,
           "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, max_value, max_total_value, used_value, valid_from_ms, valid_until_ms, signature) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on duplicate key update device_id = values(device_id), allowed_ops = values(allowed_ops), max_events = values(max_events), used_events = 0, max_value = values(max_value), max_total_value = values(max_total_value), used_value = 0, valid_from_ms = values(valid_from_ms), valid_until_ms = values(valid_until_ms), signature = values(signature)",
           params);
-      mysql_close(socket);
       if !db_result_ok(ref stored) {
+        mysql_close(socket);
         return dbmesh_db_error_response("mysql grant: ", stored);
       }
+      dbmesh_audit_insert_mysql("provider", ref socket, "issuer",
+          "grant.issued", input.grant_id, input.device_id, "", "");
+      mysql_close(socket);
       return dbmesh_grant_response(input);
     }
   }
@@ -3273,6 +3387,10 @@ fn dbmesh_ingest_outbox_pg(cfg: SourceConfig, body: string) -> string {
         let rejection = grant_error;
         if rejection == "" { rejection = signature_error; }
         if rejection != "" {
+          if input.offline {
+            dbmesh_audit_insert_pg("provider", ref socket, "offline-client",
+                "grant.rejected", input.grant_id, "", event_id, rejection);
+          }
           out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                 ",\"status\":\"rejected\",\"error\":" +
                 dbmesh_json_quote(rejection) + "}";
@@ -3308,6 +3426,9 @@ fn dbmesh_ingest_outbox_pg(cfg: SourceConfig, body: string) -> string {
             if input.offline {
               dbmesh_grant_consume_pg(ref socket, input.grant_id,
                                       event_value);
+              dbmesh_audit_insert_pg("provider", ref socket,
+                  "offline-client", "grant.used", input.grant_id, "",
+                  event_id, str(event_value));
             }
             out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                   ",\"status\":\"applied\"}";
@@ -3375,6 +3496,11 @@ fn dbmesh_ingest_outbox_mysql(cfg: SourceConfig, body: string) -> string {
         let rejection = grant_error;
         if rejection == "" { rejection = signature_error; }
         if rejection != "" {
+          if input.offline {
+            dbmesh_audit_insert_mysql("provider", ref socket,
+                "offline-client", "grant.rejected", input.grant_id, "",
+                event_id, rejection);
+          }
           out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                 ",\"status\":\"rejected\",\"error\":" +
                 dbmesh_json_quote(rejection) + "}";
@@ -3410,6 +3536,9 @@ fn dbmesh_ingest_outbox_mysql(cfg: SourceConfig, body: string) -> string {
             if input.offline {
               dbmesh_grant_consume_mysql(ref socket, input.grant_id,
                                          event_value);
+              dbmesh_audit_insert_mysql("provider", ref socket,
+                  "offline-client", "grant.used", input.grant_id, "",
+                  event_id, str(event_value));
             }
             out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                   ",\"status\":\"applied\"}";
@@ -3468,6 +3597,8 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
             "alter table dbmesh_grants add column if not exists max_total_value bigint default 0");
         let ga3 = pg_query(ref socket,
             "alter table dbmesh_grants add column if not exists used_value bigint default 0");
+        let audit_table = pg_query(ref socket,
+            "create table if not exists dbmesh_audit (audit_id bigserial primary key, ts_ms bigint, actor text, action text, grant_id text, device_id text, event_id text, detail text)");
         let cdc_table = dbmesh_source_table(cfg);
         if !dbmesh_identifier_ok(cdc_table) {
           print("dbmesh: postgres cdc table name is not a safe identifier");
@@ -3570,6 +3701,8 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
             "alter table dbmesh_grants add column max_total_value bigint default 0");
         let ga3 = mysql_query(ref socket,
             "alter table dbmesh_grants add column used_value bigint default 0");
+        let audit_table = mysql_query(ref socket,
+            "create table if not exists dbmesh_audit (audit_id bigint auto_increment primary key, ts_ms bigint, actor varchar(128), action varchar(64), grant_id varchar(128), device_id varchar(128), event_id varchar(128), detail text)");
         let cdc_table = dbmesh_source_table(cfg);
         if !dbmesh_identifier_ok(cdc_table) {
           print("dbmesh: mysql cdc table name is not a safe identifier");
@@ -3682,6 +3815,11 @@ fn dbmesh_ingest_outbox(db: int, cfg: SourceConfig, body: string) -> string {
     let rejection = grant_error;
     if rejection == "" { rejection = signature_error; }
     if rejection != "" {
+      if input.offline {
+        let ignored_audit = dbmesh_audit_insert_sqlite("provider", db,
+            "offline-client", "grant.rejected", input.grant_id, "", event_id,
+            rejection);
+      }
       out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
             ",\"status\":\"rejected\",\"error\":" +
             dbmesh_json_quote(rejection) + "}";
@@ -3702,6 +3840,9 @@ fn dbmesh_ingest_outbox(db: int, cfg: SourceConfig, body: string) -> string {
         status = "duplicate";
       } else if input.offline {
         dbmesh_grant_consume(db, input.grant_id, event_value);
+        let ignored_audit = dbmesh_audit_insert_sqlite("provider", db,
+            "offline-client", "grant.used", input.grant_id, "", event_id,
+            str(event_value));
       }
       out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
             ",\"status\":" + dbmesh_json_quote(status) + "}";
@@ -3879,6 +4020,31 @@ fn dbmesh_discovery(cfg: SourceConfig) -> string {
 }
 
 // --------------------------------------------------------------- provider API
+fn dbmesh_audit_entries(cfg: SourceConfig, limit: int) -> string {
+  let params = List[DbValue]();
+  push(ref params, db_int(limit));
+  let rows = dbmesh_source_query(cfg,
+      "select ts_ms, actor, action, grant_id, device_id, event_id, detail from dbmesh_audit order by audit_id desc limit ?",
+      params);
+  if !db_result_ok(ref rows) { return "[]"; }
+  let out = "[";
+  let i = 0;
+  while i < db_result_row_count(ref rows) {
+    if i > 0 { out = out + ","; }
+    out = out + "{\"ts_ms\":" +
+          str(db_as_int(db_result_value(ref rows, i, 0))) +
+          ",\"actor\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 1))) +
+          ",\"action\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 2))) +
+          ",\"grant_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 3))) +
+          ",\"device_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 4))) +
+          ",\"event_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 5))) +
+          ",\"detail\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 6))) +
+          "}";
+    i = i + 1;
+  }
+  return out + "]";
+}
+
 fn dbmesh_request_id(headers: string, started: int) -> string {
   let provided = http_header_value(headers, "x-request-id");
   if provided != "" { return provided; }
@@ -3991,6 +4157,18 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     } else {
       response = dbmesh_json_response(200, "OK",
                                       dbmesh_provider_metrics(cfg));
+    }
+  } else if request.method == "GET" && path == "/v1/audit" {
+    if !dbmesh_authenticated(cfg, request.headers) {
+      response = dbmesh_unauthorized();
+    } else {
+      let limit_text = http_query_value(query, "limit");
+      let limit = 100;
+      if len(limit_text) > 0 { limit = int(limit_text); }
+      if limit < 1 { limit = 1; }
+      if limit > 500 { limit = 500; }
+      response = dbmesh_json_response(200, "OK",
+          "{\"entries\":" + dbmesh_audit_entries(cfg, limit) + "}");
     }
   } else if request.method == "GET" && path == "/.well-known/dbmesh.json" {
     response = dbmesh_json_response(200, "OK", dbmesh_discovery(cfg));
@@ -5714,6 +5892,17 @@ fn dbmesh_sink_setup(cfg: SourceConfig) -> bool {
     print("dbmesh: sink state schema failed: " + db_result_error(ref state));
     return false;
   }
+  let audit_sql = "create table if not exists dbmesh_audit (audit_id integer primary key autoincrement, ts_ms integer, actor text, action text, grant_id text, device_id text, event_id text, detail text)";
+  if cfg.kind == "postgres" {
+    audit_sql = "create table if not exists dbmesh_audit (audit_id bigserial primary key, ts_ms bigint, actor text, action text, grant_id text, device_id text, event_id text, detail text)";
+  } else if cfg.kind == "mysql" {
+    audit_sql = "create table if not exists dbmesh_audit (audit_id bigint auto_increment primary key, ts_ms bigint, actor varchar(128), action varchar(64), grant_id varchar(128), device_id varchar(128), event_id varchar(128), detail text)";
+  }
+  let audit = dbmesh_sink_exec(cfg, audit_sql, empty);
+  if !db_result_ok(ref audit) {
+    print("dbmesh: sink audit schema failed: " + db_result_error(ref audit));
+    return false;
+  }
   return true;
 }
 
@@ -6767,6 +6956,108 @@ fn dbmesh_local_write(sink_path: string, body: string) -> bool {
   return true;
 }
 
+fn dbmesh_offline_marker(sink_path: string, grant_id: string,
+                          starting: bool) {
+  let cfg = dbmesh_config_default();
+  cfg.kind = "sqlite";
+  cfg.sqlite = sink_path;
+  if !dbmesh_sink_setup(cfg) {
+    print("dbmesh: cannot open sink for audit");
+    return;
+  }
+  let action = "offline.end";
+  if starting { action = "offline.start"; }
+  let ok = dbmesh_audit_insert_cfg("consumer", cfg, "consumer", action,
+                                   grant_id, "", "", "");
+  if !ok { return; }
+  print("{\"status\":\"recorded\",\"action\":" +
+        dbmesh_json_quote(action) + ",\"grant_id\":" +
+        dbmesh_json_quote(grant_id) + "}");
+}
+
+fn dbmesh_audit_show(sink_path: string, limit: int) {
+  let db = sqlite_open_readonly(sink_path);
+  if db == 0 {
+    print("dbmesh: cannot open audit: " + sqlite_open_error());
+    return;
+  }
+  let params = List[DbValue]();
+  push(ref params, db_int(limit));
+  let rows = sqlite_run(db,
+      "select ts_ms, actor, action, grant_id, device_id, event_id, detail from dbmesh_audit order by audit_id desc limit ?",
+      params);
+  let out = "[";
+  if db_result_ok(ref rows) {
+    let i = 0;
+    while i < db_result_row_count(ref rows) {
+      if i > 0 { out = out + ","; }
+      out = out + "{\"ts_ms\":" +
+            str(db_as_int(db_result_value(ref rows, i, 0))) +
+            ",\"actor\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 1))) +
+            ",\"action\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 2))) +
+            ",\"grant_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 3))) +
+            ",\"device_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 4))) +
+            ",\"event_id\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 5))) +
+            ",\"detail\":" + dbmesh_json_quote(db_as_text(db_result_value(ref rows, i, 6))) +
+            "}";
+      i = i + 1;
+    }
+  }
+  sqlite_close(db);
+  print("{\"entries\":" + out + "]}");
+}
+
+fn dbmesh_audit_status(sink_path: string) {
+  let db = sqlite_open_readonly(sink_path);
+  if db == 0 {
+    print("dbmesh: cannot open audit: " + sqlite_open_error());
+    return;
+  }
+  let counts = sqlite_query(db,
+      "select action, count(*) from dbmesh_audit group by action order by action");
+  let counts_json = "{";
+  let first = true;
+  if db_result_ok(ref counts) {
+    let i = 0;
+    while i < db_result_row_count(ref counts) {
+      if !first { counts_json = counts_json + ","; }
+      first = false;
+      counts_json = counts_json +
+          dbmesh_json_quote(db_as_text(db_result_value(ref counts, i, 0))) +
+          ":" + str(db_as_int(db_result_value(ref counts, i, 1)));
+      i = i + 1;
+    }
+  }
+  counts_json = counts_json + "}";
+  let active = "[";
+  let first_active = true;
+  let groups = sqlite_query(db,
+      "select grant_id, max(case when action = 'offline.start' then ts_ms else 0 end), max(case when action = 'offline.end' then ts_ms else 0 end) from dbmesh_audit where action in ('offline.start', 'offline.end') group by grant_id");
+  if db_result_ok(ref groups) {
+    let i = 0;
+    while i < db_result_row_count(ref groups) {
+      let started = db_as_int(db_result_value(ref groups, i, 1));
+      let ended = db_as_int(db_result_value(ref groups, i, 2));
+      if started > ended {
+        if !first_active { active = active + ","; }
+        first_active = false;
+        active = active + dbmesh_json_quote(
+            db_as_text(db_result_value(ref groups, i, 0)));
+      }
+      i = i + 1;
+    }
+  }
+  active = active + "]";
+  let total = sqlite_query(db, "select count(*) from dbmesh_audit");
+  let entries = 0;
+  if db_result_ok(ref total) && db_result_row_count(ref total) > 0 {
+    entries = db_as_int(db_result_value(ref total, 0, 0));
+  }
+  sqlite_close(db);
+  print("{\"active\":" + active + ",\"counts\":" + counts_json +
+        ",\"entries\":" + str(entries) + "}");
+}
+
 fn dbmesh_outbox_add_deadline(sink_path: string, event_id: string,
                               deadline_ms: int) {
   let db = dbmesh_sink_open(sink_path);
@@ -7123,7 +7414,7 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
 fn main() {
   let argv = args();
   if len(argv) < 1 {
-    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | local-write SINK BODY | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
+    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | local-write SINK BODY | offline-start SINK GRANT_ID | offline-end SINK GRANT_ID | audit SINK [LIMIT] | audit-status SINK | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
     return;
   }
   let command = get(ref argv, 0);
@@ -7197,6 +7488,19 @@ fn main() {
     let token = dbmesh_pos(argv, 2, "");
     let body = dbmesh_pos(argv, 3, "{}");
     dbmesh_outbox_post(int(port_text), token, body);
+  } else if command == "offline-start" {
+    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
+                          dbmesh_pos(argv, 2, ""), true);
+  } else if command == "offline-end" {
+    dbmesh_offline_marker(dbmesh_pos(argv, 1, ""),
+                          dbmesh_pos(argv, 2, ""), false);
+  } else if command == "audit" {
+    let limit = int(dbmesh_pos(argv, 2, "100"));
+    if limit < 1 { limit = 1; }
+    if limit > 500 { limit = 500; }
+    dbmesh_audit_show(dbmesh_pos(argv, 1, ""), limit);
+  } else if command == "audit-status" {
+    dbmesh_audit_status(dbmesh_pos(argv, 1, ""));
   } else if command == "local-write" {
     let ok = dbmesh_local_write(dbmesh_pos(argv, 1, ""),
                                 dbmesh_pos(argv, 2, "{}"));

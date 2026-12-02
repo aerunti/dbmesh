@@ -295,6 +295,10 @@ grant-issue PORT TOKEN GRANT_ID
 outbox-add SINK ID
 outbox-add-ttl SINK ID TTL_MS
 local-write SINK BODY
+offline-start SINK GRANT_ID
+offline-end SINK GRANT_ID
+audit SINK [LIMIT]
+audit-status SINK
 outbox-pending SINK
 outbox-status SINK
 outbox-show SINK
@@ -518,6 +522,41 @@ event in the same SQLite transaction:
 - a local write or outbox insert failure returns
   `{"status":"error","error":"LOCAL_WRITE|OUTBOX|..."}` and exits `1`,
   leaving neither the row nor the outbox entry.
+
+### 3.7.2 Audit
+
+Contingency events are written to `dbmesh_audit`:
+
+| Action | Where |
+|---|---|
+| `grant.issued` | provider, when a grant is issued |
+| `grant.used` | provider, when an offline event is accepted |
+| `grant.rejected` | provider, when an offline event is rejected |
+| `offline.start` / `offline.end` | consumer markers |
+
+Provider log:
+
+```sh
+curl -H 'Authorization: Bearer secret' \
+  'http://127.0.0.1:18585/v1/audit?limit=100'
+```
+
+Consumer:
+
+```sh
+./out/dbmesh offline-start sink.db g1
+./out/dbmesh offline-end sink.db g1
+./out/dbmesh audit sink.db 20
+./out/dbmesh audit-status sink.db
+```
+
+`audit-status` returns the active grants (start without a later end) and the
+counts per action. Every audit row also emits a structured log line:
+
+```json
+{"ts_ms":...,"role":"provider","kind":"audit","action":"grant.used",
+ "grant_id":"g1","device_id":"","event_id":"ev-1","detail":"1000"}
+```
 
 ### 3.8 Registry
 

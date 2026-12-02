@@ -59,4 +59,7 @@ First executable DBMesh release.
   transaction, with duplicate replay, conflict detection and rollback;
 - per-event (`max_value`) and cumulative (`max_total_value`) offline grant
   value limits, enforced against event payload values with provider-level caps;
+- contingency audit: grant issuance/use/rejection on the provider, offline
+  start/end markers on the consumer, `GET /v1/audit`, `audit`, `audit-status`
+  and structured audit log lines;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

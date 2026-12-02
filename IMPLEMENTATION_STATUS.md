@@ -60,6 +60,10 @@
   the event payload value with `GRANT_VALUE_REQUIRED`,
   `GRANT_VALUE_EXCEEDED` and `GRANT_TOTAL_VALUE_EXCEEDED`, plus provider-level
   caps;
+- contingency audit: `grant.issued`, `grant.used`, `grant.rejected` on the
+  provider and `offline.start`/`offline.end` on the consumer, stored in
+  `dbmesh_audit`, exposed by `/v1/audit`, `audit` and `audit-status`, with
+  structured audit log lines;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -208,7 +212,10 @@
   record, update/delete and replay after flush;
 - `tests/grant-value-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-event
   limit, cumulative limit, missing/invalid value, provider caps, accepted
-  values, tampered limit and `used_value` accounting.
+  values, tampered limit and `used_value` accounting;
+- `tests/audit-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — issuance audit and
+  `/v1/audit`, `grant.used`, `grant.rejected`, audit log lines, consumer
+  start/end markers, active grant status and the audit listing.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -240,6 +247,7 @@ pwsh -File tests/offline-status-e2e.ps1     => ok
 pwsh -File tests/alerts-e2e.ps1             => ok
 pwsh -File tests/local-write-e2e.ps1        => ok
 pwsh -File tests/grant-value-e2e.ps1        => ok
+pwsh -File tests/audit-e2e.ps1              => ok
 ```
 
 ### Linux
@@ -268,6 +276,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Contingency audit
+
+```text
+bash tests/audit-e2e.sh sqlite   => ok (sqlite audit)
+bash tests/audit-e2e.sh postgres => ok (postgres audit)
+bash tests/audit-e2e.sh mysql    => ok (mysql audit)
+pwsh -File tests/audit-e2e.ps1   => ok
+```
+
+The provider records `grant.issued`, `grant.used` and `grant.rejected`; the
+consumer records `offline.start`/`offline.end`. `/v1/audit` and `audit` expose
+the rows, `audit-status` reports active grants and counts, and every insert
+emits a structured audit log line.
 
 ### Grant value limits
 
@@ -451,7 +473,7 @@ bash tests/mariadb-e2e.sh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
 - read-only SQL over published views (FR-11/FR-13);
-- contingency audit (FR-32);
+
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.
