@@ -37,6 +37,7 @@ registry and daemon.
 | `oidc_audience` | empty | expected JWT `aud` (string or array member) |
 | `oidc_public_key_file` | empty | RS256 public key PEM |
 | `oidc_jwks_file` | empty | JWKS JSON file with an RSA key |
+| `oidc_jwks_url` | empty | HTTP JWKS URL fetched at serve startup |
 | `oidc_hmac_secret` | empty | HS256 shared secret |
 | `oidc_clock_skew_seconds` | `60` | leeway for `exp`/`nbf`/`iat` |
 | `alert_outbox_pending` | `0` | alert when pending events reach this count |
@@ -239,7 +240,16 @@ oidc_public_key_file=/etc/dbmesh/oidc.pem
 
 # or RS256 with a JWKS document mounted locally
 oidc_jwks_file=/etc/dbmesh/jwks.json
+
+# or fetch an HTTP JWKS at startup
+oidc_jwks_url=http://127.0.0.1:9000/jwks.json
 ```
+
+`oidc_jwks_url` is fetched once at `serve` startup with the portable HTTP
+client (redirects allowed). Only `http://` URLs are fetched by the main binary;
+for an HTTPS issuer, download the JWKS to a file and use `oidc_jwks_file` (the
+portable binary does not link OpenSSL). A failed fetch logs `JWKS fetch failed`
+and leaves OIDC tokens rejected while the API key still works.
 
 The JWT must have the configured `iss`, an `aud` that matches (string or array
 member), a future `exp`, and a valid `nbf`/`iat` when present. `HS256` uses the

@@ -21,7 +21,7 @@ published datasets with a declared schema and declared operations.
 | Sources | SQLite, PostgreSQL, MySQL, MariaDB |
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transport | HTTP/1.1, chunked snapshot >10 MiB, HTTPS/mTLS at the terminator |
-| Authentication | Bearer API key / `X-DBMesh-Key`, OIDC JWT (HS256/RS256, PEM or JWKS); `access=public` allows anonymous reads under rate limit |
+| Authentication | Bearer API key / `X-DBMesh-Key`, OIDC JWT (HS256/RS256, PEM, JWKS file or HTTP JWKS URL); `access=public` allows anonymous reads under rate limit |
 | Reading | signed manifest, schema, paginated snapshot, CDC change feed, read-only query and restricted SQL over the published view |
 | Policies | per-dataset column allowlist and tenant row filter on every read path |
 | CDC | change log + triggers per published table on all four sources |
@@ -224,6 +224,9 @@ bash tests/audit-e2e.sh mysql /path/to/seedc
 bash tests/sql-view-e2e.sh sqlite /path/to/seedc
 bash tests/sql-view-e2e.sh postgres /path/to/seedc
 bash tests/sql-view-e2e.sh mysql /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sh sqlite /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sh postgres /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sh mysql /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -258,6 +261,7 @@ pwsh -File tests/local-write-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/grant-value-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/audit-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/sql-view-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/oidc-jwks-url-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 

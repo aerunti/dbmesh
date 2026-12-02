@@ -128,6 +128,7 @@ struct SourceConfig {
   oidc_audience: string;
   oidc_public_key_file: string;
   oidc_jwks_file: string;
+  oidc_jwks_url: string;
   oidc_hmac_secret: string;
   oidc_clock_skew_seconds: int;
   policy_columns: List[string];
@@ -191,6 +192,7 @@ fn dbmesh_config_default() -> SourceConfig {
                         require_batch_checksum: false,
                         oidc_issuer: "", oidc_audience: "",
                         oidc_public_key_file: "", oidc_jwks_file: "",
+                        oidc_jwks_url: "",
                         oidc_hmac_secret: "", oidc_clock_skew_seconds: 60,
                         policy_columns: List[string](),
                         tenant_column: "", tenant_value: "",
@@ -261,6 +263,7 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "oidc_audience" { cfg.oidc_audience = value; }
   else if key == "oidc_public_key_file" { cfg.oidc_public_key_file = value; }
   else if key == "oidc_jwks_file" { cfg.oidc_jwks_file = value; }
+  else if key == "oidc_jwks_url" { cfg.oidc_jwks_url = value; }
   else if key == "oidc_hmac_secret" { cfg.oidc_hmac_secret = value; }
   else if key == "oidc_clock_skew_seconds" {
     cfg.oidc_clock_skew_seconds = int(value);
@@ -3876,6 +3879,7 @@ fn dbmesh_oidc_enabled(cfg: SourceConfig) -> bool {
   if cfg.oidc_issuer == "" || cfg.oidc_audience == "" { return false; }
   if cfg.oidc_public_key_file != "" { return true; }
   if cfg.oidc_jwks_file != "" { return true; }
+  if cfg.oidc_jwks_url != "" { return true; }
   return cfg.oidc_hmac_secret != "";
 }
 
@@ -3887,6 +3891,21 @@ fn dbmesh_oidc_prepare(cfg: SourceConfig) {
   }
   if cfg.oidc_jwks_file != "" {
     g_oidc_jwks = fs_read_text(cfg.oidc_jwks_file);
+  }
+  if cfg.oidc_jwks_url != "" {
+    if text_starts_with(cfg.oidc_jwks_url, "https://") {
+      print("dbmesh: oidc_jwks_url uses https; the portable binary only " +
+            "fetches http JWKS URLs, use oidc_jwks_file for https");
+    } else {
+      let response = http_get_url(cfg.oidc_jwks_url, 3);
+      if response.status == 200 && response.error == "" {
+        g_oidc_jwks = response.body;
+        print("dbmesh: fetched JWKS from " + cfg.oidc_jwks_url);
+      } else {
+        print("dbmesh: JWKS fetch failed: " + response.error + " " +
+              str(response.status));
+      }
+    }
   }
 }
 

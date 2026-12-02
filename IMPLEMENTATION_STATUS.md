@@ -66,6 +66,8 @@
   structured audit log lines;
 - `POST /v1/sql` read-only SQL over the published view, with single-statement,
   table allowlist, DDL/DML/function/comment refusal and a `sql_max_rows` cap;
+- remote JWKS fetching (`oidc_jwks_url`, HTTP) at serve startup, with RSA key
+  selection and clear startup failure logging;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -220,7 +222,10 @@
   start/end markers, active grant status and the audit listing;
 - `tests/sql-view-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — valid SELECT
   with literals/order/limit, clamps, anonymous rejection and refusal of
-  DELETE, internal tables, multiple statements, functions and joins.
+  DELETE, internal tables, multiple statements, functions and joins;
+- `tests/oidc-jwks-url-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — remote
+  JWKS fetch, valid remote key, tampered/other key rejection, unavailable URL
+  and 404 URL with the API key still working.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -254,6 +259,7 @@ pwsh -File tests/local-write-e2e.ps1        => ok
 pwsh -File tests/grant-value-e2e.ps1        => ok
 pwsh -File tests/audit-e2e.ps1              => ok
 pwsh -File tests/sql-view-e2e.ps1           => ok
+pwsh -File tests/oidc-jwks-url-e2e.ps1      => ok
 ```
 
 ### Linux
@@ -282,6 +288,19 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Remote JWKS
+
+```text
+bash tests/oidc-jwks-url-e2e.sh sqlite   => ok (sqlite jwks-url)
+bash tests/oidc-jwks-url-e2e.sh postgres => ok (postgres jwks-url)
+bash tests/oidc-jwks-url-e2e.sh mysql    => ok (mysql jwks-url)
+pwsh -File tests/oidc-jwks-url-e2e.ps1   => ok
+```
+
+`oidc_jwks_url` is fetched at startup; the RSA key is selected for RS256. A
+valid remote key authenticates, a wrong/tampered key is rejected, and an
+unavailable or 404 URL leaves JWTs rejected while the API key still works.
 
 ### Read-only SQL
 

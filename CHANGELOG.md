@@ -64,4 +64,6 @@ First executable DBMesh release.
   and structured audit log lines;
 - restricted read-only SQL endpoint (`POST /v1/sql`) over the published view,
   with single-statement/table allowlist, DDL/function refusal and a row cap;
+- remote JWKS fetch at serve startup (`oidc_jwks_url`, HTTP), with startup
+  fetch/parse and RS256 key selection;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

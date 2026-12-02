@@ -22,6 +22,7 @@ explicitly out of scope.
 | Offline grant per-event and cumulative value limits | delivered |
 | Contingency audit (grant issuance/use, offline start/end) | delivered |
 | Read-only SQL over the published view with statement restrictions | delivered |
+| Remote JWKS URL fetch at startup (HTTP; HTTPS via JWKS file) | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -104,7 +105,7 @@ column=version|int64
   `oidc-e2e.sh`, `policy-e2e.sh`, `consumer-tools-e2e.sh` and
   `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
   `alerts-e2e.sh`, `local-write-e2e.sh`, `grant-value-e2e.sh` and
-  `audit-e2e.sh` and `sql-view-e2e.sh` green on Linux
+  `audit-e2e.sh`, `sql-view-e2e.sh` and `oidc-jwks-url-e2e.sh` green on Linux
   (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
