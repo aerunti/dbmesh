@@ -1464,7 +1464,9 @@ snapshot, changes and query; policy datasets are read-only. The consumer CLI
 provides `status` (cursor, provider lag, rows, outbox), `verify` (state, schema
 and provider consistency) and `compact` (prune acked outbox rows). Provider,
 registry and consumer emit one JSON log line per request/sync with request id,
-route, status, latency, dataset and operation id. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+route, status, latency, dataset and operation id. Outbox rows expose
+`offline_pending`, `syncing`, `confirmed`, `rejected` and `expired`; a deadline
+set by `outbox-add-ttl` turns overdue rows into `expired` before flush. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

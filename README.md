@@ -27,7 +27,7 @@ published datasets with a declared schema and declared operations.
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
-| Offline | HMAC-SHA256 or Ed25519 grants, allowlist, validity, `max_events` |
+| Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired` |
 | Outbox | lease, backoff retry, dead-letter, per-event signature |
 | Manifest | HMAC-SHA256/Ed25519 signature and consumer verification |
 | Batches | SHA-256 checksum on snapshot/change batches, verified by the consumer |
@@ -209,6 +209,7 @@ bash tests/policy-e2e.sh postgres /path/to/seedc
 bash tests/policy-e2e.sh mysql /path/to/seedc
 bash tests/consumer-tools-e2e.sh /path/to/seedc
 bash tests/structured-logs-e2e.sh /path/to/seedc
+bash tests/offline-status-e2e.sh /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -237,6 +238,7 @@ pwsh -File tests/oidc-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/policy-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/consumer-tools-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/structured-logs-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/offline-status-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 

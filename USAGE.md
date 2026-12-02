@@ -286,6 +286,7 @@ outbox-post PORT TOKEN BODY
 operate PORT TOKEN BODY  POST /v1/operations
 grant-issue PORT TOKEN GRANT_ID
 outbox-add SINK ID
+outbox-add-ttl SINK ID TTL_MS
 outbox-pending SINK
 outbox-status SINK
 outbox-show SINK
@@ -444,7 +445,26 @@ len(event_id):event_id|len(idempotency_key):idempotency_key|len(type):type|len(p
 ./out/dbmesh outbox-show sink.db
 ```
 
-States: `pending`, `inflight`, `acked`, `dead`.
+Internal states are `pending`, `inflight`, `acked` and `dead`. The consumer
+exposes the offline statuses required by the spec:
+
+| Offline status | Meaning |
+|---|---|
+| `offline_pending` | queued locally, not yet sent |
+| `syncing` | claimed by a flush/lease |
+| `confirmed` | acknowledged by the provider |
+| `rejected` | provider rejected the event (dead-letter) |
+| `expired` | the offline deadline passed before delivery |
+
+`outbox-add-ttl SINK ID TTL_MS` records a deadline; `outbox-status SINK` first
+expires overdue rows, then prints both internal and offline counts:
+
+```text
+pending=1 inflight=0 acked=3 dead=1 offline_pending=1 syncing=0 confirmed=3 rejected=0 expired=1
+```
+
+Expired rows are terminal (`dead` + `GRANT_EXPIRED`) and are not sent by
+`outbox-flush`.
 
 ### 3.8 Registry
 

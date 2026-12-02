@@ -5320,6 +5320,11 @@ fn dbmesh_outbox_ensure(db: int) -> bool {
         "alter table dbmesh_outbox add column last_error text default ''");
     if !db_result_ok(ref result) { return false; }
   }
+  if !dbmesh_outbox_has_column(db, "offline_until_ms") {
+    let result = sqlite_exec(db,
+        "alter table dbmesh_outbox add column offline_until_ms integer default 0");
+    if !db_result_ok(ref result) { return false; }
+  }
   return true;
 }
 
@@ -5926,6 +5931,17 @@ fn dbmesh_outbox_backoff(cfg: SourceConfig, attempts: int) -> int {
   return delay;
 }
 
+fn dbmesh_outbox_expire(db: int) {
+  let params = List[DbValue]();
+  push(ref params, db_int(dbmesh_wall_ms()));
+  let result = sqlite_run(db,
+      "update dbmesh_outbox set status = 'dead', last_error = 'GRANT_EXPIRED', lease_id = '', lease_until_ms = 0 where status in ('pending', 'inflight') and offline_until_ms > 0 and offline_until_ms <= ?",
+      params);
+  if !db_result_ok(ref result) {
+    print("dbmesh: outbox expiry failed: " + db_result_error(ref result));
+  }
+}
+
 fn dbmesh_outbox_release_expired(db: int) {
   let params = List[DbValue]();
   push(ref params, db_int(dbmesh_now_ms()));
@@ -5937,6 +5953,7 @@ fn dbmesh_outbox_release_expired(db: int) {
 fn dbmesh_outbox_claim_db(db: int, cfg: SourceConfig,
                           lease_ms: int) -> Result[string, string] {
   let now = dbmesh_now_ms();
+  dbmesh_outbox_expire(db);
   dbmesh_outbox_release_expired(db);
   let lease_id = "lease-" + str(now) + "-" + str(cfg.outbox_batch_limit);
   let params = List[DbValue]();
@@ -6113,11 +6130,13 @@ fn dbmesh_outbox_flush_cfg(cfg: SourceConfig) -> bool {
 }
 
 fn dbmesh_outbox_status(sink_path: string) {
-  let db = sqlite_open_readonly(sink_path);
+  let db = sqlite_open(sink_path);
   if db == 0 {
     print("dbmesh: cannot open outbox: " + sqlite_open_error());
     return;
   }
+  dbmesh_outbox_ensure(db);
+  dbmesh_outbox_expire(db);
   let result = sqlite_query(db,
       "select status, count(*) from dbmesh_outbox group by status order by status");
   let pending = 0;
@@ -6136,8 +6155,24 @@ fn dbmesh_outbox_status(sink_path: string) {
       i = i + 1;
     }
   }
+  let expired_result = sqlite_query(db,
+      "select count(*) from dbmesh_outbox where status = 'dead' and last_error = 'GRANT_EXPIRED'");
+  let expired = 0;
+  if db_result_ok(ref expired_result) && db_result_row_count(ref expired_result) > 0 {
+    expired = db_as_int(db_result_value(ref expired_result, 0, 0));
+  }
+  let confirmed = acked;
+  let syncing = inflight;
+  let offline_pending = pending;
+  let rejected = dead - expired;
+  if rejected < 0 { rejected = 0; }
   print("pending=" + str(pending) + " inflight=" + str(inflight) +
-        " acked=" + str(acked) + " dead=" + str(dead));
+        " acked=" + str(acked) + " dead=" + str(dead) +
+        " offline_pending=" + str(offline_pending) +
+        " syncing=" + str(syncing) +
+        " confirmed=" + str(confirmed) +
+        " rejected=" + str(rejected) +
+        " expired=" + str(expired));
   sqlite_close(db);
 }
 
@@ -6184,7 +6219,8 @@ fn dbmesh_outbox_claim_cmd(sink_path: string, lease_ms: int) {
   sqlite_close(db);
 }
 
-fn dbmesh_outbox_add(sink_path: string, event_id: string) {
+fn dbmesh_outbox_add_deadline(sink_path: string, event_id: string,
+                              deadline_ms: int) {
   let db = dbmesh_sink_open(sink_path);
   if db == 0 { return; }
   let params = List[DbValue]();
@@ -6193,8 +6229,9 @@ fn dbmesh_outbox_add(sink_path: string, event_id: string) {
   push(ref params, db_text("event:" + event_id));
   push(ref params, db_text("pending"));
   push(ref params, db_int(0));
+  push(ref params, db_int(deadline_ms));
   let result = sqlite_run(db,
-      "insert into dbmesh_outbox (event_id, idempotency_key, payload, status, attempts) values (?, ?, ?, ?, ?) on conflict do nothing",
+      "insert into dbmesh_outbox (event_id, idempotency_key, payload, status, attempts, offline_until_ms) values (?, ?, ?, ?, ?, ?) on conflict do nothing",
       params);
   if db_result_ok(ref result) {
     print("dbmesh: outbox added " + event_id);
@@ -6202,6 +6239,16 @@ fn dbmesh_outbox_add(sink_path: string, event_id: string) {
     print("dbmesh: outbox add failed: " + db_result_error(ref result));
   }
   sqlite_close(db);
+}
+
+fn dbmesh_outbox_add(sink_path: string, event_id: string) {
+  dbmesh_outbox_add_deadline(sink_path, event_id, 0);
+}
+
+fn dbmesh_outbox_add_ttl(sink_path: string, event_id: string, ttl_ms: int) {
+  let ttl = ttl_ms;
+  if ttl < 1 { ttl = 1; }
+  dbmesh_outbox_add_deadline(sink_path, event_id, dbmesh_wall_ms() + ttl);
 }
 
 fn dbmesh_outbox_pending(sink_path: string) {
@@ -6528,7 +6575,7 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
 fn main() {
   let argv = args();
   if len(argv) < 1 {
-    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
+    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-add-ttl SINK ID TTL_MS | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
     return;
   }
   let command = get(ref argv, 0);
@@ -6602,6 +6649,9 @@ fn main() {
     let token = dbmesh_pos(argv, 2, "");
     let body = dbmesh_pos(argv, 3, "{}");
     dbmesh_outbox_post(int(port_text), token, body);
+  } else if command == "outbox-add-ttl" {
+    dbmesh_outbox_add_ttl(dbmesh_pos(argv, 1, ""), dbmesh_pos(argv, 2, ""),
+                          int(dbmesh_pos(argv, 3, "0")));
   } else if command == "outbox-add" {
     dbmesh_outbox_add(dbmesh_pos(argv, 1, "sink.db"),
                       dbmesh_pos(argv, 2, "event-1"));

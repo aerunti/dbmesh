@@ -49,4 +49,6 @@ First executable DBMesh release.
   acked-outbox pruning;
 - structured JSON logs per request (provider/registry) and per sync (consumer),
   with request id, route, status, latency and operation id;
+- full offline outbox statuses (`offline_pending`, `syncing`, `confirmed`,
+  `rejected`, `expired`) with `outbox-add-ttl` deadlines;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

@@ -47,6 +47,8 @@
   `compact` (prune acked outbox rows), with `feed_watermark` in `/v1/metrics`;
 - structured JSON logs per request (provider and registry) and per sync
   (consumer), with request id, operation id, route, status and latency;
+- offline outbox statuses `offline_pending`, `syncing`, `confirmed`, `rejected`
+  and `expired`, with `outbox-add-ttl` deadlines and expiry before flush;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -182,7 +184,9 @@
   ahead of watermark, missing sink column), outbox counts and compact;
 - `tests/structured-logs-e2e.sh` and `.ps1` — provider JSON log fields and
   request-id echo, generated ids, operation id, 429 log, consumer success log,
-  and consumer error log.
+  and consumer error log;
+- `tests/offline-status-e2e.sh` and `.ps1` — pending → syncing → confirmed,
+  future-deadline pending, rejected dead-letter and expired rows (not sent).
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -210,6 +214,7 @@ pwsh -File tests/oidc-e2e.ps1               => ok
 pwsh -File tests/policy-e2e.ps1             => ok
 pwsh -File tests/consumer-tools-e2e.ps1     => ok
 pwsh -File tests/structured-logs-e2e.ps1    => ok
+pwsh -File tests/offline-status-e2e.ps1     => ok
 ```
 
 ### Linux
@@ -238,6 +243,21 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Offline statuses
+
+```text
+bash tests/offline-status-e2e.sh /root/seedlang/.build/seedc
+=> ok (offline statuses)
+
+pwsh -File tests/offline-status-e2e.ps1
+=> ok
+```
+
+`outbox-add` starts as `offline_pending`, `outbox-claim` moves to `syncing`,
+`outbox-flush` acks to `confirmed`, provider rejection dead-letters as
+`rejected`, and `outbox-add-ttl` rows past their deadline become `expired` and
+are skipped by flush.
 
 ### Structured logs
 
@@ -361,8 +381,7 @@ bash tests/mariadb-e2e.sh
 - domain handlers beyond `item.*`/`<dataset>.*`;
 - read-only SQL over published views (FR-11/FR-13);
 - grant value limits (FR-31), contingency audit (FR-32), local record+outbox
-  transaction (FR-33), `needs_review` (FR-36) and full offline statuses
-  (FR-37);
+  transaction (FR-33) and `needs_review` (FR-36);
 - alerts (FR-43);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
