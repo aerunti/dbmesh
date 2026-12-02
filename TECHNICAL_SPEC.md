@@ -1460,7 +1460,9 @@ checksum covering the body; the consumer verifies it and can require it with
 HS256 with a shared secret, RS256 with a PEM public key or a JWKS RSA key, with
 `iss`, `aud`, `exp` and signature validation. Per-dataset row/column policies
 (`expose_column`, `tenant_column`/`tenant_value`) are enforced on schema,
-snapshot, changes and query; policy datasets are read-only. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+snapshot, changes and query; policy datasets are read-only. The consumer CLI
+provides `status` (cursor, provider lag, rows, outbox), `verify` (state, schema
+and provider consistency) and `compact` (prune acked outbox rows). Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

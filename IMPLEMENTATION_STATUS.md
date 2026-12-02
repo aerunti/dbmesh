@@ -42,6 +42,9 @@
 - per-dataset row/column policies: `expose_column` allowlist and
   `tenant_column`/`tenant_value` filter enforced on schema, snapshot, changes
   and query; policy datasets are read-only;
+- consumer `status` (cursor, watermark, provider feed lag, rows, outbox),
+  `verify` (sync state, cursor order, sink schema, provider reachability) and
+  `compact` (prune acked outbox rows), with `feed_watermark` in `/v1/metrics`;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -171,7 +174,10 @@
 - `tests/policy-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — column allowlist,
   tenant row filter on manifest/schema/snapshot/changes/query, hidden column
   rejection, two tenants, unfiltered provider, filtered consumer sync and
-  read-only enforcement.
+  read-only enforcement;
+- `tests/consumer-tools-e2e.sh` and `.ps1` — status before/after sync, feed lag
+  after a provider mutation, verify success and failure (missing state, cursor
+  ahead of watermark, missing sink column), outbox counts and compact.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -197,6 +203,7 @@ pwsh -File tests/public-read-e2e.ps1        => ok
 pwsh -File tests/checksum-e2e.ps1           => ok
 pwsh -File tests/oidc-e2e.ps1               => ok
 pwsh -File tests/policy-e2e.ps1             => ok
+pwsh -File tests/consumer-tools-e2e.ps1     => ok
 ```
 
 ### Linux
@@ -225,6 +232,21 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Consumer status, verify and compact
+
+```text
+bash tests/consumer-tools-e2e.sh /root/seedlang/.build/seedc
+=> ok (consumer tools)
+
+pwsh -File tests/consumer-tools-e2e.ps1
+=> ok
+```
+
+`status` reports cursor, local watermark, provider feed watermark, lag, rows and
+outbox counts. `verify` fails on a missing state, a cursor ahead of the
+watermark, or a sink missing a published column. `compact` removes acked outbox
+rows and leaves pending/inflight/dead entries.
 
 ### Row and column policies
 
@@ -321,7 +343,7 @@ bash tests/mariadb-e2e.sh
 - grant value limits (FR-31), contingency audit (FR-32), local record+outbox
   transaction (FR-33), `needs_review` (FR-36) and full offline statuses
   (FR-37);
-- structured logs (FR-41), `status/verify/compact` (FR-42) and alerts (FR-43);
+- structured logs (FR-41) and alerts (FR-43);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.

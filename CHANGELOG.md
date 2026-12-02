@@ -45,4 +45,6 @@ First executable DBMesh release.
 - per-dataset row and column policies: `expose_column` allowlist and
   `tenant_column`/`tenant_value` filter enforced on schema, snapshot, changes
   and query;
+- consumer `status`, `verify` and `compact` commands, with feed-based lag and
+  acked-outbox pruning;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

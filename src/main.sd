@@ -860,6 +860,7 @@ fn dbmesh_dataset_metrics_json(cfg: SourceConfig) -> string {
          ",\"source\":" +
          dbmesh_json_quote(source) +
          ",\"watermark\":" + str(watermark) +
+         ",\"feed_watermark\":" + str(dbmesh_watermark(cfg)) +
          ",\"min_version\":" + str(min_version) +
          ",\"retained_versions\":" + str(watermark - min_version) +
          ",\"row_count\":" + str(rows) +
@@ -5577,6 +5578,138 @@ fn dbmesh_manifest_verify(cfg: SourceConfig, body: string) -> string {
   return "";
 }
 
+fn dbmesh_provider_watermark(cfg: SourceConfig) -> int {
+  if cfg.port <= 0 { return -1; }
+  let response = dbmesh_http_get(cfg.port, "/v1/metrics", cfg.token,
+                                 cfg.response_max_bytes);
+  if !dbmesh_response_success(response) { return -1; }
+  let doc = json_new();
+  json_parse_into(ref doc, response.body);
+  let dataset = json_object_get(ref doc, 0, "dataset");
+  if dataset < 0 { return -1; }
+  let idx = json_object_get(ref doc, dataset, "feed_watermark");
+  if idx < 0 || json_kind(ref doc, idx) != 3 {
+    idx = json_object_get(ref doc, dataset, "watermark");
+  }
+  if idx < 0 || json_kind(ref doc, idx) != 3 { return -1; }
+  return json_int(ref doc, idx);
+}
+
+fn dbmesh_sink_row_count(cfg: SourceConfig) -> int {
+  let empty = List[DbValue]();
+  let result = dbmesh_sink_query(cfg, "select count(*) from items_sync", empty);
+  if !db_result_ok(ref result) || db_result_row_count(ref result) == 0 {
+    return 0;
+  }
+  return db_as_int(db_result_value(ref result, 0, 0));
+}
+
+fn dbmesh_consumer_status(cfg: SourceConfig) {
+  let cursor = dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos");
+  let watermark = dbmesh_get_state_cfg(cfg, cfg.dataset, "watermark_pos");
+  let schema_version = dbmesh_sink_schema_version(cfg);
+  let rows = dbmesh_sink_row_count(cfg);
+  let provider_watermark = dbmesh_provider_watermark(cfg);
+  let lag = -1;
+  if provider_watermark >= 0 {
+    lag = provider_watermark - cursor;
+    if lag < 0 { lag = 0; }
+  }
+  print("{\"dataset\":" + dbmesh_json_quote(cfg.dataset) +
+        ",\"cursor\":" + str(cursor) +
+        ",\"watermark\":" + str(watermark) +
+        ",\"provider_watermark\":" + str(provider_watermark) +
+        ",\"lag\":" + str(lag) +
+        ",\"schema_version\":" + str(schema_version) +
+        ",\"rows\":" + str(rows) +
+        ",\"outbox\":{" + dbmesh_outbox_counts_json(cfg.sqlite) + "}}");
+}
+
+fn dbmesh_verify(cfg: SourceConfig) -> bool {
+  let errors = List[string]();
+  let params = List[DbValue]();
+  push(ref params, db_text(cfg.dataset));
+  let state = dbmesh_sink_query(cfg,
+      "select cursor_pos, watermark_pos, schema_version from dbmesh_sync_state where dataset = ?",
+      params);
+  let cursor = 0;
+  let watermark = 0;
+  let schema_version = 0;
+  if !db_result_ok(ref state) || db_result_row_count(ref state) == 0 {
+    push(ref errors, "missing sync state for " + cfg.dataset);
+  } else {
+    cursor = db_as_int(db_result_value(ref state, 0, 0));
+    watermark = db_as_int(db_result_value(ref state, 0, 1));
+    schema_version = db_as_int(db_result_value(ref state, 0, 2));
+    if cursor < 0 { push(ref errors, "cursor is negative"); }
+    if watermark < cursor { push(ref errors, "cursor is ahead of watermark"); }
+  }
+
+  let schema = dbmesh_fetch_schema(cfg);
+  let sink_columns = dbmesh_sink_column_names(cfg);
+  if !schema.ok {
+    push(ref errors, "provider schema unavailable: " + schema.error);
+  } else {
+    let i = 0;
+    while i < len(schema.columns) {
+      let name = get(ref schema.columns, i);
+      if !dbmesh_list_contains(sink_columns, name) {
+        push(ref errors, "missing sink column: " + name);
+      }
+      i = i + 1;
+    }
+  }
+  if cfg.port > 0 && dbmesh_provider_watermark(cfg) < 0 {
+    push(ref errors, "provider metrics unavailable");
+  }
+
+  let columns_json = "[";
+  let c = 0;
+  while c < len(sink_columns) {
+    if c > 0 { columns_json = columns_json + ","; }
+    columns_json = columns_json + dbmesh_json_quote(get(ref sink_columns, c));
+    c = c + 1;
+  }
+  columns_json = columns_json + "]";
+  let errors_json = "[";
+  let e = 0;
+  while e < len(errors) {
+    if e > 0 { errors_json = errors_json + ","; }
+    errors_json = errors_json + dbmesh_json_quote(get(ref errors, e));
+    e = e + 1;
+  }
+  errors_json = errors_json + "]";
+  let ok = len(errors) == 0;
+  let ok_text = "false";
+  if ok { ok_text = "true"; }
+  print("{\"ok\":" + ok_text +
+        ",\"dataset\":" + dbmesh_json_quote(cfg.dataset) +
+        ",\"cursor\":" + str(cursor) +
+        ",\"watermark\":" + str(watermark) +
+        ",\"schema_version\":" + str(schema_version) +
+        ",\"sink_columns\":" + columns_json +
+        ",\"errors\":" + errors_json + "}");
+  return ok;
+}
+
+fn dbmesh_compact(cfg: SourceConfig) {
+  let db = sqlite_open(cfg.sqlite);
+  if db == 0 {
+    print("dbmesh: cannot open sink: " + sqlite_open_error());
+    return;
+  }
+  let empty = List[DbValue]();
+  let result = sqlite_run(db,
+      "delete from dbmesh_outbox where status = 'acked'", empty);
+  if !db_result_ok(ref result) {
+    print("dbmesh: compact failed: " + db_result_error(ref result));
+    sqlite_close(db);
+    return;
+  }
+  print("dbmesh: compacted " + str(result.affected) + " acked outbox rows");
+  sqlite_close(db);
+}
+
 fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
   if !dbmesh_sink_setup(cfg) {
     print("dbmesh: cannot open sink");
@@ -6301,7 +6434,7 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
 fn main() {
   let argv = args();
   if len(argv) < 1 {
-    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
+    print("usage: dbmesh serve CONFIG | registry-serve CONFIG | registry-crawl CONFIG | sync PORT SINK TOKEN | sync-config CONFIG | sync-daemon CONFIG | status CONFIG | verify CONFIG | compact CONFIG | dump-config CONFIG | seed DB | seed-large DB | ed25519-pub SEED | ed25519-sign SEED MESSAGE | evolve-add DB | evolve-rename DB | schema-show SINK | schema-row SINK | mutate DB | dump SINK | count SINK | post PORT TOKEN BODY | outbox-post PORT TOKEN BODY | operate PORT TOKEN BODY | grant-issue PORT TOKEN GRANT_ID | outbox-add SINK ID | outbox-pending SINK | outbox-status SINK | outbox-show SINK | outbox-claim SINK LEASE_MS | outbox-flush PORT SINK TOKEN | outbox-flush-config CONF");
     return;
   }
   let command = get(ref argv, 0);
@@ -6313,6 +6446,13 @@ fn main() {
     let sink = dbmesh_pos(argv, 2, "sink.db");
     let token = dbmesh_pos(argv, 3, "");
     if dbmesh_sync(int(port_text), sink, token) { print("dbmesh: sync ok"); }
+  } else if command == "status" {
+    dbmesh_consumer_status(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+  } else if command == "verify" {
+    let ok = dbmesh_verify(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
+    if !ok { exit(1); }
+  } else if command == "compact" {
+    dbmesh_compact(dbmesh_config_load(dbmesh_pos(argv, 1, "sink.conf")));
   } else if command == "sync-daemon" {
     dbmesh_sync_daemon(dbmesh_config_load(dbmesh_pos(argv, 1, "daemon.conf")));
   } else if command == "sync-config" {

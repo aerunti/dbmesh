@@ -269,6 +269,9 @@ registry-crawl CONFIG    one-shot crawl
 sync PORT SINK TOKEN     sync into a SQLite sink
 sync-config CONFIG       sync from a config file
 sync-daemon CONFIG       continuous sync
+status CONFIG            consumer cursor/lag/rows/outbox
+verify CONFIG            check schema, cursor and provider consistency
+compact CONFIG           prune acked outbox rows
 dump-config CONFIG       dump the sink
 seed DB                  sample dataset
 seed-large DB            100 large rows for streaming
@@ -464,6 +467,35 @@ curl -H 'Authorization: Bearer regsecret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18600/v1/registry/query
 ```
 
+### 3.8.1 Consumer status, verify and compact
+
+The three commands take the sink config (the same file used by `sync-config`):
+
+```sh
+./out/dbmesh status sink.conf
+./out/dbmesh verify sink.conf
+./out/dbmesh compact sink.conf
+```
+
+`status` prints JSON:
+
+```json
+{"dataset":"items","cursor":5,"watermark":5,"provider_watermark":5,
+ "lag":0,"schema_version":1,"rows":2,
+ "outbox":{"pending":0,"inflight":0,"acked":2,"dead":0}}
+```
+
+`lag` is `provider_watermark - cursor`, where the provider watermark is the
+change-feed sequence from `/v1/metrics` (`feed_watermark`). A provider that is
+unreachable reports `provider_watermark:-1` and `lag:-1`.
+
+`verify` checks the sync state, the cursor/watermark order, the sink columns
+against the provider schema and provider reachability. It prints
+`{"ok":true|false,...,"errors":[...]}` and exits `1` when a check fails.
+
+`compact` deletes `acked` outbox rows and prints the count. Pending, inflight
+and dead entries are kept.
+
 ### 3.9 Observability
 
 ```sh
@@ -473,7 +505,8 @@ curl -H 'Authorization: Bearer secret' http://127.0.0.1:18585/v1/metrics
 ```
 
 `/v1/ready` answers `503` when the source fails. `/v1/metrics` reports requests
-per route, latency, watermark, queries, dataset and outbox.
+per route, latency, dataset watermark (`watermark` for the row version and
+`feed_watermark` for the change-feed sequence), queries and outbox.
 
 ### 3.10 Rate limit and CORS
 
