@@ -66,4 +66,6 @@ First executable DBMesh release.
   with single-statement/table allowlist, DDL/function refusal and a row cap;
 - remote JWKS fetch at serve startup (`oidc_jwks_url`, HTTP), with startup
   fetch/parse and RS256 key selection;
+- federation joins across three or more datasets (sequential equi-join chain on
+  the `on` column, `inner`/`left`), keeping two-dataset behavior;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

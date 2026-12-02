@@ -1483,7 +1483,9 @@ refusing multiple statements, DDL/DML, comments, joins, subqueries, functions
 and quoted identifiers, and clamps rows to `sql_max_rows`. JWKS keys can be
 loaded from a file or fetched from an HTTP `oidc_jwks_url` at serve startup;
 HTTPS issuers use a downloaded JWKS file because the portable binary does not
-link OpenSSL. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+link OpenSSL. Federated joins accept two or more datasets: each dataset after
+the first is equi-joined on the configured `on` column, with `inner`/`left`
+semantics and per-alias pushdown. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

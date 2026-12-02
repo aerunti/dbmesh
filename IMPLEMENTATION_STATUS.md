@@ -106,6 +106,8 @@
   ordering by trust;
 - federation pushdown/join/aggregation: per-alias filters/columns/limit,
   `inner`/`left` join, `count`/`sum` with `group_by` and `pushdown` metadata;
+- multi-dataset joins: three or more datasets are equi-joined sequentially on the
+  `join.on` column with `inner`/`left` semantics;
 - local outbox with retry and idempotent ingestion;
 - per-route `page_max_bytes` and consumer `response_max_bytes`;
 - per-table CDC: `<table>_change_log` plus `<table>_cdc_*` triggers on SQLite,
@@ -288,6 +290,18 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Multi-dataset federation
+
+```text
+bash tests/federation-multi-e2e.sh /root/seedlang/.build/seedc
+=> ok
+```
+
+Three providers are joined on `id`: the inner join keeps only matching keys and
+the left join keeps the missing key with a `null` for the third source.
+Aggregation runs over the composite rows, and the pushdown reports all three
+sources.
 
 ### Remote JWKS
 
@@ -512,7 +526,7 @@ bash tests/mariadb-e2e.sh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
 
-- federation over more than two datasets, subqueries or arbitrary SQL;
+- federation subqueries and arbitrary SQL (joins are an equi-join chain);
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.
 

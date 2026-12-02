@@ -34,7 +34,7 @@ published datasets with a declared schema and declared operations.
 | Manifest | HMAC-SHA256/Ed25519 signature and consumer verification |
 | Batches | SHA-256 checksum on snapshot/change batches, verified by the consumer |
 | Registry | manifest crawl, search, `trust`/`rank`, `min_trust` |
-| Federation | cross-provider query, alias pushdown, inner/left join, `count`/`sum`, `group_by` |
+| Federation | cross-provider query, alias pushdown, inner/left joins across 2+ datasets, `count`/`sum`, `group_by` |
 | Schema | `schema_version`, schema endpoint, add/rename/drop propagated |
 | Operations | rate limit, CORS, `/ready`, `/metrics`, structured JSON logs, threshold alerts, `status`/`verify`/`compact`, continuous daemon, edge placement |
 
@@ -232,6 +232,7 @@ bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
 bash tests/query-federation-e2e.sh /path/to/seedc
 bash tests/federation-join-e2e.sh /path/to/seedc
+bash tests/federation-multi-e2e.sh /path/to/seedc
 bash tests/schema-evolution-e2e.sh /path/to/seedc
 bash tests/mtls-e2e.sh /path/to/seedc
 bash tests/observability-e2e.sh /path/to/seedc

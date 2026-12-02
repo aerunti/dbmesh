@@ -4909,6 +4909,10 @@ struct FedDataset {
   pushed_limit: int;
 }
 
+struct FedRow {
+  parts: List[string];
+}
+
 fn dbmesh_fed_alias(column: string, fallback: string) -> string {
   let parts = text_split_all(column, ".");
   if len(parts) == 2 { return get(ref parts, 0); }
@@ -5125,6 +5129,78 @@ fn dbmesh_fed_pushdown_json(left: FedDataset, right: FedDataset,
   return out;
 }
 
+fn dbmesh_fed_output_columns_multi(ref doc: JsonDoc, columns: int,
+                                   ref sources: List[FedDataset],
+                                   join_column: string) -> List[string] {
+  let out = List[string]();
+  if columns >= 0 && json_kind(ref doc, columns) == 5 &&
+     json_array_len(ref doc, columns) > 0 {
+    let i = 0;
+    while i < json_array_len(ref doc, columns) {
+      push(ref out, json_string(ref doc, json_array_at(ref doc, columns, i)));
+      i = i + 1;
+    }
+    return out;
+  }
+  let s = 0;
+  while s < len(sources) {
+    let src = get(ref sources, s);
+    let c = 0;
+    while c < len(src.columns) {
+      let name = get(ref src.columns, c);
+      if s == 0 || name != join_column {
+        push(ref out, src.alias + "." + name);
+      }
+      c = c + 1;
+    }
+    s = s + 1;
+  }
+  return out;
+}
+
+fn dbmesh_fed_output_value_multi(column: string,
+                                 ref sources: List[FedDataset],
+                                 ref parts: List[string]) -> string {
+  let first_src = get(ref sources, 0);
+  let alias = dbmesh_fed_alias(column, first_src.alias);
+  let base = dbmesh_fed_base(column);
+  let i = 0;
+  while i < len(sources) {
+    let src = get(ref sources, i);
+    if src.alias == alias {
+      return dbmesh_fed_row_value(src.columns, get(ref parts, i), base);
+    }
+    i = i + 1;
+  }
+  return "null";
+}
+
+fn dbmesh_fed_pushdown_multi(ref sources: List[FedDataset],
+                             has_join: bool, join_type: string,
+                             aggregate: string, group_json: string) -> string {
+  let out = "{\"datasets\":[";
+  let i = 0;
+  while i < len(sources) {
+    if i > 0 { out = out + ","; }
+    let src = get(ref sources, i);
+    out = out + "{\"provider\":" + dbmesh_json_quote(src.provider) +
+          ",\"dataset\":" + dbmesh_json_quote(src.dataset) +
+          ",\"alias\":" + dbmesh_json_quote(src.alias) +
+          ",\"columns\":" + src.pushed_columns +
+          ",\"filters\":" + src.pushed_filters +
+          ",\"limit\":" + str(src.pushed_limit) + "}";
+    i = i + 1;
+  }
+  out = out + "],\"join\":";
+  if has_join { out = out + dbmesh_json_quote(join_type); }
+  else { out = out + "null"; }
+  out = out + ",\"aggregate\":";
+  let aggregate_json = "null";
+  if aggregate != "" { aggregate_json = dbmesh_json_quote(aggregate); }
+  out = out + aggregate_json + ",\"group_by\":" + group_json + "}";
+  return out;
+}
+
 fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
                                   columns: int, filters: int, limit: int,
                                   join: int, aggregate: int,
@@ -5134,29 +5210,9 @@ fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
     return dbmesh_error_response(400, "BAD_REQUEST", "datasets required");
   }
   let has_join = join >= 0 && json_kind(ref doc, join) == 6;
-  if has_join && count != 2 {
+  if has_join && count < 2 {
     return dbmesh_error_response(400, "BAD_REQUEST",
-                                 "join requires exactly two datasets");
-  }
-  let left_item = json_array_at(ref doc, datasets, 0);
-  let left_provider = json_string(ref doc,
-      json_object_get(ref doc, left_item, "provider"));
-  let left_dataset = json_string(ref doc,
-      json_object_get(ref doc, left_item, "dataset"));
-  let left_alias = "a";
-  let left_alias_idx = json_object_get(ref doc, left_item, "alias");
-  if left_alias_idx >= 0 { left_alias = json_string(ref doc, left_alias_idx); }
-  let right_provider = "";
-  let right_dataset = "";
-  let right_alias = "b";
-  if has_join {
-    let right_item = json_array_at(ref doc, datasets, 1);
-    right_provider = json_string(ref doc,
-        json_object_get(ref doc, right_item, "provider"));
-    right_dataset = json_string(ref doc,
-        json_object_get(ref doc, right_item, "dataset"));
-    let right_alias_idx = json_object_get(ref doc, right_item, "alias");
-    if right_alias_idx >= 0 { right_alias = json_string(ref doc, right_alias_idx); }
+                                 "join requires at least two datasets");
   }
   let join_column = "id";
   let join_type = "inner";
@@ -5190,81 +5246,110 @@ fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
   group_json = group_json + "]";
   let fetch_limit = limit;
   if has_join { fetch_limit = 1000; }
-  let left_columns_json = dbmesh_fed_columns_for(ref doc, columns, left_alias,
-      left_alias, join_column, sum_column);
-  let left_filters_json = dbmesh_fed_filters_for(ref doc, filters, left_alias,
-      left_alias);
-  let left = dbmesh_fed_fetch(db, left_provider, left_dataset, left_alias,
-                              left_columns_json, left_filters_json, fetch_limit);
-  if !left.ok {
-    return dbmesh_error_response(502, "FEDERATION_FAILED", left.error);
-  }
-  let right = FedDataset { ok: true, error: "", alias: right_alias,
-      provider: "", dataset: "", columns: List[string](),
-      rows: List[string](), pushed_columns: "[]", pushed_filters: "[]",
-      pushed_limit: 0 };
-  if has_join {
-    let right_columns_json = dbmesh_fed_columns_for(ref doc, columns,
-        right_alias, left_alias, join_column, sum_column);
-    let right_filters_json = dbmesh_fed_filters_for(ref doc, filters,
-        right_alias, left_alias);
-    right = dbmesh_fed_fetch(db, right_provider, right_dataset, right_alias,
-                             right_columns_json, right_filters_json,
-                             fetch_limit);
-    if !right.ok {
-      return dbmesh_error_response(502, "FEDERATION_FAILED", right.error);
+
+  // Fetch source 0 always; fetch the remaining datasets only for a join.
+  let sources = List[FedDataset]();
+  let fetch_count = 1;
+  if has_join { fetch_count = count; }
+  let fs = 0;
+  while fs < fetch_count {
+    let item = json_array_at(ref doc, datasets, fs);
+    let provider_id = json_string(ref doc,
+        json_object_get(ref doc, item, "provider"));
+    let dataset = json_string(ref doc,
+        json_object_get(ref doc, item, "dataset"));
+    let alias = "ds" + str(fs);
+    let alias_idx = json_object_get(ref doc, item, "alias");
+    if alias_idx >= 0 { alias = json_string(ref doc, alias_idx); }
+    let source_columns_json = dbmesh_fed_columns_for(ref doc, columns, alias,
+        alias, join_column, sum_column);
+    let source_filters_json = dbmesh_fed_filters_for(ref doc, filters, alias,
+        alias);
+    let source = dbmesh_fed_fetch(db, provider_id, dataset, alias,
+                                  source_columns_json, source_filters_json,
+                                  fetch_limit);
+    if !source.ok {
+      return dbmesh_error_response(502, "FEDERATION_FAILED", source.error);
     }
+    push(ref sources, source);
+    fs = fs + 1;
   }
-  let out_columns = dbmesh_fed_output_columns(ref doc, columns, left, right,
-                                              has_join, join_column);
-  let merged = List[string]();
-  let l = 0;
-  while l < len(left.rows) && len(merged) < fetch_limit {
-    let left_row = get(ref left.rows, l);
-    if has_join {
-      let key = dbmesh_fed_row_value(left.columns, left_row, join_column);
-      let matched = false;
+
+  let out_columns = dbmesh_fed_output_columns_multi(ref doc, columns,
+                                                    ref sources, join_column);
+
+  // Composite rows: one row JSON per source; "[]" marks an unmatched source.
+  let parts = List[FedRow]();
+  let first = get(ref sources, 0);
+  let b = 0;
+  while b < len(first.rows) && len(parts) < fetch_limit {
+    let starter = List[string]();
+    push(ref starter, get(ref first.rows, b));
+    let blank = 1;
+    while blank < len(sources) {
+      push(ref starter, "[]");
+      blank = blank + 1;
+    }
+    push(ref parts, FedRow { parts: starter });
+    b = b + 1;
+  }
+
+  // Sequential equi-join of each later source on join_column.
+  let js = 1;
+  while js < len(sources) {
+    let source = get(ref sources, js);
+    let next = List[FedRow]();
+    let p = 0;
+    while p < len(parts) && len(next) < fetch_limit {
+      let row_parts = get(ref parts, p);
+      let key = dbmesh_fed_row_value(first.columns,
+                                     get(ref row_parts.parts, 0), join_column);
+      let matches = 0;
       let r = 0;
-      while r < len(right.rows) && len(merged) < fetch_limit {
-        let right_row = get(ref right.rows, r);
-        if dbmesh_fed_row_value(right.columns, right_row, join_column) == key {
-          let row_json = "[";
-          let c = 0;
-          while c < len(out_columns) {
-            if c > 0 { row_json = row_json + ","; }
-            row_json = row_json + dbmesh_fed_output_value(
-                get(ref out_columns, c), left, right, left_row, right_row);
-            c = c + 1;
+      while r < len(source.rows) && len(next) < fetch_limit {
+        let candidate = get(ref source.rows, r);
+        if dbmesh_fed_row_value(source.columns, candidate, join_column) == key {
+          let extended = List[string]();
+          let q = 0;
+          while q < len(row_parts.parts) {
+            if q == js {
+              push(ref extended, candidate);
+            } else {
+              push(ref extended, get(ref row_parts.parts, q));
+            }
+            q = q + 1;
           }
-          push(ref merged, row_json + "]");
-          matched = true;
+          push(ref next, FedRow { parts: extended });
+          matches = matches + 1;
         }
         r = r + 1;
       }
-      if !matched && join_type == "left" && len(merged) < fetch_limit {
-        let row_json = "[";
-        let c = 0;
-        while c < len(out_columns) {
-          if c > 0 { row_json = row_json + ","; }
-          row_json = row_json + dbmesh_fed_output_value(
-              get(ref out_columns, c), left, right, left_row, "[]");
-          c = c + 1;
-        }
-        push(ref merged, row_json + "]");
+      if matches == 0 && join_type != "inner" {
+        push(ref next, row_parts);
       }
-    } else {
-      let row_json = "[";
-      let c = 0;
-      while c < len(out_columns) {
-        if c > 0 { row_json = row_json + ","; }
-        row_json = row_json + dbmesh_fed_row_value(left.columns, left_row,
-            dbmesh_fed_base(get(ref out_columns, c)));
-        c = c + 1;
-      }
-      push(ref merged, row_json + "]");
+      p = p + 1;
     }
-    l = l + 1;
+    parts = next;
+    js = js + 1;
   }
+
+  let merged = List[string]();
+  let mm = 0;
+  while mm < len(parts) && len(merged) < fetch_limit {
+    let row_parts = get(ref parts, mm);
+    let plist = row_parts.parts;
+    let row_json = "[";
+    let c = 0;
+    while c < len(out_columns) {
+      if c > 0 { row_json = row_json + ","; }
+      row_json = row_json + dbmesh_fed_output_value_multi(
+          get(ref out_columns, c), ref sources, ref plist);
+      c = c + 1;
+    }
+    push(ref merged, row_json + "]");
+    mm = mm + 1;
+  }
+
   if agg_name != "" {
     let group_values = List[string]();
     let group_keys = List[string]();
@@ -5347,7 +5432,7 @@ fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
     return dbmesh_json_response(200, "OK",
         "{\"success\":true,\"data\":{\"columns\":" + gcol +
         ",\"rows\":" + out + ",\"row_count\":" + str(total) +
-        ",\"pushdown\":" + dbmesh_fed_pushdown_json(left, right, has_join,
+        ",\"pushdown\":" + dbmesh_fed_pushdown_multi(ref sources, has_join,
             join_type, agg_name, group_json) + "},\"errors\":[]}");
   }
   let rows_out = "[";
@@ -5369,7 +5454,7 @@ fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
   return dbmesh_json_response(200, "OK",
       "{\"success\":true,\"data\":{\"columns\":" + cols_json +
       ",\"rows\":" + rows_out + ",\"row_count\":" + str(n) +
-      ",\"pushdown\":" + dbmesh_fed_pushdown_json(left, right, has_join,
+      ",\"pushdown\":" + dbmesh_fed_pushdown_multi(ref sources, has_join,
           join_type, agg_name, group_json) + "},\"errors\":[]}");
 }
 

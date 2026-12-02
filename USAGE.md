@@ -609,6 +609,22 @@ curl -H 'Authorization: Bearer regsecret' -H 'Content-Type: application/json' \
   http://127.0.0.1:18600/v1/registry/query
 ```
 
+Joins can span more than two datasets. Each dataset after the first is joined on
+the same `join.on` column, producing a composite row:
+
+```sh
+curl -H 'Authorization: Bearer regsecret' -H 'Content-Type: application/json' \
+  -d '{"datasets":[{"provider":"p1","dataset":"items","alias":"a"},
+                    {"provider":"p2","dataset":"items","alias":"b"},
+                    {"provider":"p3","dataset":"items","alias":"c"}],
+       "join":{"on":"id","type":"left"},
+       "columns":["a.id","a.name","b.name","c.name"],"limit":10}' \
+  http://127.0.0.1:18600/v1/registry/query
+```
+
+A `left` join keeps rows that miss a later dataset and returns `null` for that
+alias. Subqueries and arbitrary SQL are still out of scope.
+
 ### 3.8.1 Consumer status, verify and compact
 
 The three commands take the sink config (the same file used by `sync-config`):

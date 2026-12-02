@@ -23,6 +23,7 @@ explicitly out of scope.
 | Contingency audit (grant issuance/use, offline start/end) | delivered |
 | Read-only SQL over the published view with statement restrictions | delivered |
 | Remote JWKS URL fetch at startup (HTTP; HTTPS via JWKS file) | delivered |
+| Federation join across three or more datasets (equi-join chain) | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -33,7 +34,7 @@ explicitly out of scope.
 | Outbox with lease, retry, backoff and dead-letter | delivered |
 | Per-event signature | delivered |
 | Metadata-only registry/index, search, `trust`/`rank`/`min_trust` | delivered |
-| Read-only federation, pushdown, inner/left join, `count`/`sum`, `group_by` | delivered across two datasets |
+| Read-only federation, pushdown, inner/left join, `count`/`sum`, `group_by` | delivered across two or more datasets |
 | Schema evolution (`schema_version`, add/rename/drop) | delivered for `items` |
 | mTLS through a terminator | delivered on Linux/macOS |
 | Rate limit, CORS, `/ready`, `/metrics` | delivered |
@@ -94,7 +95,8 @@ column=version|int64
   `item.create/update/delete` and generic datasets use `<dataset>.*`.
 - Sharding, rebalancing and global 2PC.
 - Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
-- Federation over more than two datasets in a join, subqueries or arbitrary SQL.
+- Federation subqueries and arbitrary SQL (joins are an equi-join chain on one
+  column).
 - Snapshots that do not materialize the page in memory.
 
 ## 0.1 acceptance criteria
@@ -105,8 +107,9 @@ column=version|int64
   `oidc-e2e.sh`, `policy-e2e.sh`, `consumer-tools-e2e.sh` and
   `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
   `alerts-e2e.sh`, `local-write-e2e.sh`, `grant-value-e2e.sh` and
-  `audit-e2e.sh`, `sql-view-e2e.sh` and `oidc-jwks-url-e2e.sh` green on Linux
-  (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on Windows.
+  `audit-e2e.sh`, `sql-view-e2e.sh`, `oidc-jwks-url-e2e.sh` and
+  `federation-multi-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and macOS;
+  the matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
 
