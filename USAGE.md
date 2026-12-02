@@ -46,6 +46,15 @@ registry and daemon.
 | `alert_lag` | `0` | alert when feed lag exceeds this value |
 | `alert_feed_expiry_seconds` | `0` | alert when the last sync is older than this |
 | `sql_max_rows` | `1000` | row cap for `/v1/sql` |
+| `sql_allow_write` | `0` | enable writes in `/v1/exec` and batch |
+| `sql_dialect` | `auto` | expected dialect (`auto`/`postgres`/`mysql`/`sqlite`) |
+| `sql_max_affected` | `1000` | rollback a single statement above this |
+| `sql_require_where` | `1` | reject UPDATE/DELETE without `WHERE` |
+| `sql_bypass_policies` | `0` | allow SQL when row/column policies are set |
+| `sql_session_ttl_ms` | `900000` | deferred-session lifetime |
+| `sql_max_batch` | `50` | statements per batch/session |
+| `sql_tables` | empty | optional best-effort table allowlist |
+| `mount` | empty | `dataset|kind|dsn[|table]`; repeatable |
 | `expose_column` | empty | published column allowlist; repeatable |
 | `tenant_column` | empty | row-filter column |
 | `tenant_value` | empty | row-filter value for this provider |
@@ -444,6 +453,86 @@ The endpoint accepts one `SELECT` statement over the published table/view only:
 - errors: `SQL_ONLY_SELECT`, `SQL_MULTIPLE_STATEMENTS`,
   `SQL_FUNCTIONS_NOT_ALLOWED`, `SQL_STATEMENT_NOT_ALLOWED`,
   `SQL_TABLE_NOT_ALLOWED`, `SQL_ONE_FROM_REQUIRED`.
+
+### 3.4.2 SQL CRUD (pg-api-shaped)
+
+Opt-in with `sql_allow_write=1`. Everything runs on the base table, is audited as
+`sql.exec`/`sql.batch`, and is bounded by `sql_max_affected`.
+
+```sh
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  -d '{"sql":"update items set price = $1 where id = $2","params":["12.00",1]}' \
+  http://127.0.0.1:18585/v1/exec
+```
+
+```json
+{"success":true,"data":{"columns":[],"rows":[],"row_count":0,
+ "affected":1,"last_id":0,"dialect":"postgres"}}
+```
+
+Rules:
+
+- one statement; `SELECT/INSERT/UPDATE/DELETE/WITH/SHOW/EXPLAIN` only; no `;` and
+  no comments;
+- `?` and `$n` placeholders are both accepted;
+- UPDATE/DELETE require `WHERE` unless `sql_require_where=0`;
+- writes require `sql_allow_write=1`; `sql_max_affected` rolls back an oversized
+  write;
+- SQL bypasses row/column policies: a provider with `tenant_column` or
+  `expose_column` refuses it unless `sql_bypass_policies=1`;
+- `RETURNING` works on SQLite/PostgreSQL; MySQL returns `affected`/`last_id`;
+- `sql_tables` (optional) is a best-effort table allowlist.
+
+`sql_dialect=auto` (default) uses the backend dialect. An explicit dialect that
+differs from the backend fails with `DIALECT_MISMATCH`; the SQL is passed through
+in the backend dialect, not translated.
+
+Batch and transactions:
+
+```sh
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  -d '{"transaction":true,"statements":[{"sql":"...","params":[]}, ...]}' \
+  http://127.0.0.1:18585/v1/batch
+curl ... /v1/transaction   # always one transaction
+```
+
+Deferred sessions:
+
+```sh
+curl -X POST http://127.0.0.1:18585/v1/transaction/sessions
+curl -X POST .../v1/transaction/sessions/<id>/query -d '{"sql":"...","params":[]}'
+curl -X POST .../v1/transaction/sessions/<id>/commit
+curl -X DELETE .../v1/transaction/sessions/<id>
+```
+
+Sessions queue statements and execute them in one transaction on commit; there
+is no mid-session snapshot. They expire after `sql_session_ttl_ms` (default 15
+minutes) and cap at `sql_max_batch` statements.
+
+OpenAPI and pg-api compatibility:
+
+```sh
+curl http://127.0.0.1:18585/openapi.json
+curl http://127.0.0.1:18585/docs
+curl -X POST -H 'X-API-Key: secret' -d '{"database":"seed","query":"select ...","params":[]}' \
+  http://127.0.0.1:18585/pg/v1/query
+```
+
+Mounted datasets (phase 5):
+
+```ini
+mount=catalog|sqlite|/var/lib/dbmesh/catalog.db|items
+mount=warehouse|postgres|127.0.0.1|5432|seed|seed|warehouse|items
+```
+
+```sh
+curl -X POST .../v1/datasets/catalog/sql -d '{"sql":"select ... from items"}'
+curl -X POST .../v1/exec -d '{"dataset":"catalog","sql":"select ... from items"}'
+curl .../v1/datasets
+```
+
+Mounts route only the SQL CRUD surface; snapshot/operations/registry stay on the
+primary dataset.
 
 ### 3.5 Central-first operations
 

@@ -75,6 +75,10 @@
 - provider sources and consumer sinks on SQLite, PostgreSQL, MySQL and MariaDB;
 - central-first operations with idempotency (`POST /v1/operations`) on all
   sources, backed by a transactional idempotency table;
+- SQL CRUD: `/v1/exec` with `?`/`$n` parameters, dialect check, CRUD and
+  `RETURNING` on SQLite/PostgreSQL; `/v1/batch` and `/v1/transaction`;
+  deferred sessions; `/openapi.json`, `/docs` and pg-api `/pg/v1/query`;
+  mounted datasets for the SQL surface (`mount=`, `/v1/datasets/<ds>/*`);
 - domain handler `item.adjust` (signed price delta) with idempotency,
   `expected_version`, `NEGATIVE_PRICE`, audit and offline/local-write support;
 - generic dataset operations `<dataset>.create/update/delete`, with
@@ -294,6 +298,23 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### SQL CRUD (five phases)
+
+```text
+bash tests/sql-crud-e2e.sh sqlite   => ok (sqlite sql-crud)
+bash tests/sql-crud-e2e.sh postgres => ok (postgres sql-crud)
+bash tests/sql-crud-e2e.sh mysql    => ok (mysql sql-crud)
+pwsh -File tests/sql-crud-e2e.ps1   => ok
+```
+
+Covers /v1/exec (parameters, dialect, CRUD, RETURNING, WHERE guard, dangerous
+functions, multiple statements), /v1/batch and /v1/transaction with rollback,
+deferred sessions, OpenAPI/docs, pg-api /pg/v1/query, write/read-only and policy
+guards, and dataset mounts. The macOS build of this slice is blocked by the
+seed-release-0.1.4 macOS backend (`data code pointer ... has no label`); the
+Linux compiler cross-compile segfaults, so macOS is not validated for this
+slice. Linux (SQLite/PostgreSQL/MySQL) and Windows are.
 
 ### Domain handler `item.adjust`
 

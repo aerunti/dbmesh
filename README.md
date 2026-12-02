@@ -27,6 +27,7 @@ published datasets with a declared schema and declared operations.
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version`; `item.*` and `<dataset>.create/update/delete`, plus the `item.adjust` price handler |
+| SQL CRUD | `POST /v1/exec` (parameters, `RETURNING`), `/v1/batch`, `/v1/transaction` and deferred sessions; OpenAPI, pg-api-compatible `/pg/v1/query`, dataset mounts |
 | Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, per-event/total value limits, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired`/`needs_review` |
 | Local write | record change + outbox enqueue in one SQLite transaction, with replay/conflict semantics |
 | Audit | grant issuance/use, rejections and offline start/end markers in `dbmesh_audit`; `/v1/audit` and `audit-status` |
@@ -162,6 +163,21 @@ Provider/edge:
 | GET | `/v1/datasets/<dataset>/changes` |
 | POST | `/v1/query` |
 | POST | `/v1/sql` |
+| POST | `/v1/exec` |
+| POST | `/v1/batch` |
+| POST | `/v1/transaction` |
+| POST | `/v1/transaction/sessions` |
+| POST | `/v1/transaction/sessions/<id>/query` |
+| POST | `/v1/transaction/sessions/<id>/commit` |
+| DELETE | `/v1/transaction/sessions/<id>` |
+| GET | `/openapi.json` |
+| GET | `/docs` |
+| GET | `/v1/datasets` |
+| POST | `/v1/datasets/<dataset>/sql` |
+| POST | `/v1/datasets/<dataset>/exec` |
+| POST | `/v1/datasets/<dataset>/batch` |
+| POST | `/v1/datasets/<dataset>/transaction` |
+| POST | `/pg/v1/query` |
 | POST | `/v1/operations` |
 | POST | `/v1/offline-grants` |
 | POST | `/v1/outbox` |
@@ -225,6 +241,9 @@ bash tests/audit-e2e.sh mysql /path/to/seedc
 bash tests/sql-view-e2e.sh sqlite /path/to/seedc
 bash tests/sql-view-e2e.sh postgres /path/to/seedc
 bash tests/sql-view-e2e.sh mysql /path/to/seedc
+bash tests/sql-crud-e2e.sh sqlite /path/to/seedc
+bash tests/sql-crud-e2e.sh postgres /path/to/seedc
+bash tests/sql-crud-e2e.sh mysql /path/to/seedc
 bash tests/oidc-jwks-url-e2e.sh sqlite /path/to/seedc
 bash tests/oidc-jwks-url-e2e.sh postgres /path/to/seedc
 bash tests/oidc-jwks-url-e2e.sh mysql /path/to/seedc
@@ -266,6 +285,7 @@ pwsh -File tests/local-write-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/grant-value-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/audit-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/sql-view-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/sql-crud-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/oidc-jwks-url-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
@@ -293,6 +313,17 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
   `require_manifest_signature=1`.
 - Snapshot/change batches carry a SHA-256 checksum; the consumer verifies it
   when present and can require it with `require_batch_checksum=1`.
+- The SQL CRUD surface (`/v1/exec`, batch, transactions, sessions) is opt-in
+  with `sql_allow_write=1`; it runs against the base table and bypasses row and
+  column policies, so a policy provider refuses it unless
+  `sql_bypass_policies=1`.
+- `sql_dialect` is a passthrough check: an explicit dialect must match the
+  backend, and SQL is not translated across engines. `RETURNING` is portable on
+  SQLite/PostgreSQL only.
+- Sessions are deferred: statements are queued and executed in one transaction
+  on commit (no mid-session snapshot).
+- `mount=` routes only the SQL CRUD surface; snapshot/operations/registry stay on
+  the primary dataset.
 - `access=public` only opens anonymous reads (manifest, discovery, schema,
   snapshot, changes, query); writes, grants, outbox and metrics still require a
   token.

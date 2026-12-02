@@ -1490,7 +1490,14 @@ string: each row is serialized and streamed while an incremental SHA-256 folds
 the body, and the batch checksum is appended after the closing brace. The
 `items` dataset exposes a domain handler `item.adjust` that applies a signed
 price delta per id under the same idempotency and `expected_version` rules, and
-records an `operation.adjust` audit entry. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+records an `operation.adjust` audit entry. A pg-api-shaped SQL surface is
+available opt-in: `POST /v1/exec` runs one parameterized statement
+(`SELECT/INSERT/UPDATE/DELETE`), `/v1/batch` and `/v1/transaction` run several
+statements on one connection/transaction, and deferred sessions queue
+statements until an atomic commit. `/openapi.json`, `/docs`, `/pg/v1/query` and
+`mount=` dataset routing complete the surface. SQL is passed through in the
+backend dialect (an explicit `sql_dialect` must match it) and bypasses row/
+column policies unless `sql_bypass_policies=1`. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.
