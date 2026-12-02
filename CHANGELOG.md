@@ -51,4 +51,6 @@ First executable DBMesh release.
   with request id, route, status, latency and operation id;
 - full offline outbox statuses (`offline_pending`, `syncing`, `confirmed`,
   `rejected`, `expired`) with `outbox-add-ttl` deadlines;
+- terminal `needs_review` state for provider-rejected offline events, preserved
+  by `compact` and counted in `outbox-status`/`status`;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

@@ -817,6 +817,7 @@ fn dbmesh_outbox_counts_json(path: string) -> string {
   let inflight = 0;
   let acked = 0;
   let dead = 0;
+  let needs_review = 0;
   if path != "" {
     let db = sqlite_open_readonly(path);
     if db != 0 {
@@ -831,6 +832,7 @@ fn dbmesh_outbox_counts_json(path: string) -> string {
           else if state == "inflight" { inflight = count; }
           else if state == "acked" { acked = count; }
           else if state == "dead" { dead = count; }
+          else if state == "needs_review" { needs_review = count; }
           i = i + 1;
         }
       }
@@ -838,7 +840,8 @@ fn dbmesh_outbox_counts_json(path: string) -> string {
     }
   }
   return "\"pending\":" + str(pending) + ",\"inflight\":" + str(inflight) +
-         ",\"acked\":" + str(acked) + ",\"dead\":" + str(dead);
+         ",\"acked\":" + str(acked) + ",\"dead\":" + str(dead) +
+         ",\"needs_review\":" + str(needs_review);
 }
 
 fn dbmesh_dataset_metrics_json(cfg: SourceConfig) -> string {
@@ -6028,6 +6031,15 @@ fn dbmesh_outbox_dead_row(db: int, event_id: string, error: string) {
       params);
 }
 
+fn dbmesh_outbox_needs_review(db: int, event_id: string, error: string) {
+  let params = List[DbValue]();
+  push(ref params, db_text(error));
+  push(ref params, db_text(event_id));
+  let ignored = sqlite_run(db,
+      "update dbmesh_outbox set status = 'needs_review', attempts = attempts + 1, next_attempt_ms = 0, lease_until_ms = 0, lease_id = '', last_error = ? where event_id = ?",
+      params);
+}
+
 fn dbmesh_outbox_body(ref rows: DbResult, cfg: SourceConfig) -> string {
   let body = "{\"events\":[";
   let i = 0;
@@ -6073,7 +6085,11 @@ fn dbmesh_outbox_apply_results(db: int, lease_id: string,
       dbmesh_outbox_ack_row(db, event_id);
     } else {
       if error == "" { error = status; }
-      dbmesh_outbox_dead_row(db, event_id, error);
+      if status == "rejected" {
+        dbmesh_outbox_needs_review(db, event_id, error);
+      } else {
+        dbmesh_outbox_dead_row(db, event_id, error);
+      }
     }
     i = i + 1;
   }
@@ -6143,6 +6159,7 @@ fn dbmesh_outbox_status(sink_path: string) {
   let inflight = 0;
   let acked = 0;
   let dead = 0;
+  let needs_review = 0;
   if db_result_ok(ref result) {
     let i = 0;
     while i < db_result_row_count(ref result) {
@@ -6152,6 +6169,7 @@ fn dbmesh_outbox_status(sink_path: string) {
       else if state == "inflight" { inflight = count; }
       else if state == "acked" { acked = count; }
       else if state == "dead" { dead = count; }
+      else if state == "needs_review" { needs_review = count; }
       i = i + 1;
     }
   }
@@ -6172,7 +6190,8 @@ fn dbmesh_outbox_status(sink_path: string) {
         " syncing=" + str(syncing) +
         " confirmed=" + str(confirmed) +
         " rejected=" + str(rejected) +
-        " expired=" + str(expired));
+        " expired=" + str(expired) +
+        " needs_review=" + str(needs_review));
   sqlite_close(db);
 }
 

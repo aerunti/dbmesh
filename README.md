@@ -27,7 +27,7 @@ published datasets with a declared schema and declared operations.
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
-| Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired` |
+| Offline | HMAC-SHA256/Ed25519 grants, allowlist, validity, `max_events`, statuses `offline_pending`/`syncing`/`confirmed`/`rejected`/`expired`/`needs_review` |
 | Outbox | lease, backoff retry, dead-letter, per-event signature |
 | Manifest | HMAC-SHA256/Ed25519 signature and consumer verification |
 | Batches | SHA-256 checksum on snapshot/change batches, verified by the consumer |
@@ -267,6 +267,8 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
   token.
 - OIDC validates issuer, audience, expiry and signature (HS256 with a shared
   secret, RS256 with a PEM public key or a JWKS key file).
+- Provider-rejected offline events become terminal `needs_review` rows; they are
+  preserved by `compact` for manual review.
 - Row/column policies use `expose_column`, `tenant_column` and `tenant_value`;
   policy datasets are read-only and must expose `id` and `version`. Physical
   deletes of rows outside the tenant filter are not emitted (no tenant data in

@@ -453,18 +453,21 @@ exposes the offline statuses required by the spec:
 | `offline_pending` | queued locally, not yet sent |
 | `syncing` | claimed by a flush/lease |
 | `confirmed` | acknowledged by the provider |
-| `rejected` | provider rejected the event (dead-letter) |
+| `rejected` | dead-letter after retry exhaustion (transport/system failure) |
 | `expired` | the offline deadline passed before delivery |
+| `needs_review` | provider rejected the event; the local record is preserved for manual review |
 
 `outbox-add-ttl SINK ID TTL_MS` records a deadline; `outbox-status SINK` first
 expires overdue rows, then prints both internal and offline counts:
 
 ```text
-pending=1 inflight=0 acked=3 dead=1 offline_pending=1 syncing=0 confirmed=3 rejected=0 expired=1
+pending=1 inflight=0 acked=3 dead=1 offline_pending=1 syncing=0 confirmed=3 rejected=0 expired=1 needs_review=0
 ```
 
 Expired rows are terminal (`dead` + `GRANT_EXPIRED`) and are not sent by
-`outbox-flush`.
+`outbox-flush`. Provider-rejected events become `needs_review` (not `dead`) and
+are never removed by `compact`, so the local record survives for review;
+`outbox-status` and `status` both include a `needs_review` count.
 
 ### 3.8 Registry
 

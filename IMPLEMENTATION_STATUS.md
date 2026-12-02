@@ -47,8 +47,9 @@
   `compact` (prune acked outbox rows), with `feed_watermark` in `/v1/metrics`;
 - structured JSON logs per request (provider and registry) and per sync
   (consumer), with request id, operation id, route, status and latency;
-- offline outbox statuses `offline_pending`, `syncing`, `confirmed`, `rejected`
-  and `expired`, with `outbox-add-ttl` deadlines and expiry before flush;
+- offline outbox statuses `offline_pending`, `syncing`, `confirmed`, `rejected`,
+  `expired` and `needs_review`, with `outbox-add-ttl` deadlines, expiry before
+  flush and provider rejections preserved for review;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -186,7 +187,9 @@
   request-id echo, generated ids, operation id, 429 log, consumer success log,
   and consumer error log;
 - `tests/offline-status-e2e.sh` and `.ps1` — pending → syncing → confirmed,
-  future-deadline pending, rejected dead-letter and expired rows (not sent).
+  future-deadline pending, provider rejection into `needs_review` (counted in
+  `status`, shown by `outbox-show`, preserved by `compact`) and expired rows
+  (not sent).
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -255,9 +258,10 @@ pwsh -File tests/offline-status-e2e.ps1
 ```
 
 `outbox-add` starts as `offline_pending`, `outbox-claim` moves to `syncing`,
-`outbox-flush` acks to `confirmed`, provider rejection dead-letters as
-`rejected`, and `outbox-add-ttl` rows past their deadline become `expired` and
-are skipped by flush.
+`outbox-flush` acks to `confirmed`, provider rejection becomes terminal
+`needs_review` (the local record is kept, `compact` skips it), and
+`outbox-add-ttl` rows past their deadline become `expired` and are skipped by
+flush.
 
 ### Structured logs
 
@@ -380,8 +384,8 @@ bash tests/mariadb-e2e.sh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
 - read-only SQL over published views (FR-11/FR-13);
-- grant value limits (FR-31), contingency audit (FR-32), local record+outbox
-  transaction (FR-33) and `needs_review` (FR-36);
+- grant value limits (FR-31), contingency audit (FR-32) and local record+outbox
+  transaction (FR-33);
 - alerts (FR-43);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;

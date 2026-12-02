@@ -74,10 +74,16 @@ start_provider "$STOP_PORT" "grant_secret=manifest-secret
 require_event_signature=1"
 "$EXE" outbox-add "$S2" r1 >/dev/null
 "$EXE" outbox-flush "$STOP_PORT" "$S2" secret >/dev/null
-check_status "$S2" 'rejected=1'
+check_status "$S2" 'needs_review=1'
+check_status "$S2" 'rejected=0'
 check_status "$S2" 'confirmed=0'
 check_status "$S2" 'expired=0'
 check_status "$S2" 'offline_pending=0 syncing=0'
+printf 'kind=sqlite\nsqlite=%s\nport=%s\ntoken=secret\n' "$S2" "$STOP_PORT" >"$T/sink2.conf"
+"$EXE" status "$T/sink2.conf" | grep -q '"needs_review":1'
+"$EXE" outbox-show "$S2" | grep -q 'r1|needs_review|'
+"$EXE" compact "$T/sink2.conf" | grep -q 'compacted 0 acked outbox rows'
+check_status "$S2" 'needs_review=1'
 stop_provider
 
 # ------------------------------------------------------------- expired

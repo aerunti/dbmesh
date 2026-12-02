@@ -85,9 +85,20 @@ try {
   $s2 = Join-Path $OutDir 'sink2.db'
   & $exe outbox-add $s2 r1 | Out-Null
   & $exe outbox-flush 18862 $s2 secret | Out-Null
-  Assert-True ((Status $s2) -match 'rejected=1') 'rejected'
-  Assert-True ((Status $s2) -match 'confirmed=0') 'rejected not confirmed'
-  Assert-True ((Status $s2) -match 'expired=0') 'rejected not expired'
+  Assert-True ((Status $s2) -match 'needs_review=1') 'needs_review'
+  Assert-True ((Status $s2) -match 'rejected=0') 'needs_review not rejected'
+  Assert-True ((Status $s2) -match 'confirmed=0') 'needs_review not confirmed'
+  Assert-True ((Status $s2) -match 'expired=0') 'needs_review not expired'
+  $s2conf = Join-Path $OutDir 'sink2.conf'
+  Set-Content -Path $s2conf -Value @(
+    'kind=sqlite', "sqlite=$s2", 'port=18862', 'token=secret')
+  $s2status = ((& $exe status $s2conf) -join "`n") | ConvertFrom-Json
+  Assert-True ($s2status.outbox.needs_review -eq 1) 'consumer status needs_review'
+  $show = ((& $exe outbox-show $s2) -join "`n")
+  Assert-True ($show -match 'r1\|needs_review\|') 'record preserved'
+  $compact = ((& $exe compact $s2conf) -join "`n")
+  Assert-True ($compact -match 'compacted 0 acked outbox rows') 'compact keeps review'
+  Assert-True ((Status $s2) -match 'needs_review=1') 'needs_review retained'
   Stop-Provider
 
   # Expired: a short offline deadline is turned into the expired state.
