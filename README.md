@@ -223,6 +223,7 @@ tabelas; veja [INSTALL.md](INSTALL.md).
 - [PRD.md](PRD.md) â€” requisitos de produto
 - [HTTP_STACK_PREREQUISITES.md](HTTP_STACK_PREREQUISITES.md) â€” stack HTTP(S)
 - [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) â€” estado e evidÃªncias
+- [SCOPE_V0_1.md](SCOPE_V0_1.md) — escopo explícito da versão 0.1
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## LicenÃ§a

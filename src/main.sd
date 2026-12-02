@@ -117,6 +117,12 @@ struct SourceConfig {
   outbox_lease_ms: int;
   outbox_base_backoff_ms: int;
   outbox_max_backoff_ms: int;
+  dataset: string;
+  table: string;
+  primary_key: string;
+  role: string;
+  access: string;
+  write_mode: string;
   dataset_version: int;
   schema_version: int;
   providers: List[string];
@@ -156,6 +162,9 @@ fn dbmesh_config_default() -> SourceConfig {
                         outbox_lease_ms: 30000,
                         outbox_base_backoff_ms: 1000,
                         outbox_max_backoff_ms: 60000,
+                        dataset: "items", table: "", primary_key: "id",
+                        role: "production", access: "authenticated",
+                        write_mode: "central-first",
                         dataset_version: 1,
                         schema_version: 1,
                         providers: providers,
@@ -199,6 +208,12 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "outbox_lease_ms" { cfg.outbox_lease_ms = int(value); }
   else if key == "outbox_base_backoff_ms" { cfg.outbox_base_backoff_ms = int(value); }
   else if key == "outbox_max_backoff_ms" { cfg.outbox_max_backoff_ms = int(value); }
+  else if key == "dataset" { cfg.dataset = value; }
+  else if key == "table" { cfg.table = value; }
+  else if key == "primary_key" { cfg.primary_key = value; }
+  else if key == "role" { cfg.role = value; }
+  else if key == "access" { cfg.access = value; }
+  else if key == "write_mode" { cfg.write_mode = value; }
   else if key == "dataset_version" { cfg.dataset_version = int(value); }
   else if key == "schema_version" { cfg.schema_version = int(value); }
   else if key == "column" {
@@ -600,9 +615,10 @@ fn dbmesh_route_label(method: string, path: string) -> string {
   if path == "/v1/ready" || path == "/v1/registry/ready" { return "ready"; }
   if path == "/v1/metrics" || path == "/v1/registry/metrics" { return "metrics"; }
   if path == "/v1/manifest" { return "manifest"; }
-  if path == "/v1/datasets/items/schema" { return "schema"; }
-  if path == "/v1/datasets/items/snapshot" { return "snapshot"; }
-  if path == "/v1/datasets/items/changes" { return "changes"; }
+  if text_starts_with(path, "/v1/datasets/") {
+    let parts = text_split_all(path, "/");
+    if len(parts) >= 5 { return get(ref parts, 4); }
+  }
   if path == "/v1/query" { return "query"; }
   if path == "/v1/operations" { return "operations"; }
   if path == "/v1/offline-grants" { return "offline_grants"; }
@@ -738,7 +754,8 @@ fn dbmesh_dataset_metrics_json(cfg: SourceConfig) -> string {
     min_version = db_as_int(db_result_value(ref result, 0, 1));
     rows = db_as_int(db_result_value(ref result, 0, 2));
   }
-  return "\"dataset\":{\"name\":\"items\",\"source\":" +
+  return "\"dataset\":{\"name\":" + dbmesh_json_quote(cfg.dataset) +
+         ",\"source\":" +
          dbmesh_json_quote(source) +
          ",\"watermark\":" + str(watermark) +
          ",\"min_version\":" + str(min_version) +
@@ -835,11 +852,13 @@ fn dbmesh_cdc_watermark(cfg: SourceConfig) -> int {
 
 fn dbmesh_source_table(cfg: SourceConfig) -> string {
   if cfg.kind == "edge" { return "items_sync"; }
-  return "items";
+  if len(cfg.table) > 0 { return cfg.table; }
+  return cfg.dataset;
 }
 
 fn dbmesh_source_live(cfg: SourceConfig) -> string {
   if cfg.kind == "edge" { return "1 = 1"; }
+  if cfg.dataset != "items" { return "1 = 1"; }
   return "deleted = 0";
 }
 
@@ -869,6 +888,15 @@ fn dbmesh_edge_schema_version(cfg: SourceConfig) -> int {
 
 fn dbmesh_watermark(cfg: SourceConfig) -> int {
   if cfg.kind == "edge" { return dbmesh_edge_watermark(cfg); }
+  if cfg.dataset != "items" {
+    let empty = List[DbValue]();
+    let result = dbmesh_source_query(cfg,
+        "select coalesce(max(version), 0) from " +
+        dbmesh_source_table(cfg) + " where " + dbmesh_source_live(cfg), empty);
+    if !db_result_ok(ref result) { return 0; }
+    if db_result_row_count(ref result) == 0 { return 0; }
+    return db_as_int(db_result_value(ref result, 0, 0));
+  }
   return dbmesh_cdc_watermark(cfg);
 }
 
@@ -906,10 +934,10 @@ fn dbmesh_query_value_text(ref doc: JsonDoc, idx: int) -> string {
 fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
   let doc = json_new();
   json_parse_into(ref doc, body);
-  let dataset = "items";
+  let dataset = cfg.dataset;
   let dataset_idx = json_object_get(ref doc, 0, "dataset");
   if dataset_idx >= 0 { dataset = json_string(ref doc, dataset_idx); }
-  if dataset != "items" {
+  if dataset != cfg.dataset {
     return dbmesh_error_response(404, "DATASET_NOT_FOUND", "dataset not found");
   }
   let columns = List[string]();
@@ -1008,8 +1036,8 @@ fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
   }
   rows = rows + "]";
   return dbmesh_json_response(200, "OK",
-      "{\"success\":true,\"data\":{\"dataset\":\"items\",\"columns\":" +
-      columns_json + ",\"rows\":" + rows +
+      "{\"success\":true,\"data\":{\"dataset\":" +
+      dbmesh_json_quote(cfg.dataset) + ",\"columns\":" + columns_json + ",\"rows\":" + rows +
       ",\"row_count\":" + str(row_count) + "}}");
 }
 
@@ -1137,6 +1165,12 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
         "{\"changes\":[],\"next_cursor\":" + str(cursor) +
         ",\"has_more\":false,\"watermark\":" +
         str(dbmesh_edge_watermark(cfg)) + "}");
+  }
+  if cfg.dataset != "items" {
+    return dbmesh_json_response(200, "OK",
+        "{\"changes\":[],\"next_cursor\":" + str(cursor) +
+        ",\"has_more\":false,\"watermark\":" +
+        str(dbmesh_watermark(cfg)) + "}");
   }
   let params = List[DbValue]();
   push(ref params, db_int(cursor));
@@ -2654,6 +2688,14 @@ fn dbmesh_authorized(headers: string, token: string) -> bool {
   return http_header_value(headers, "x-dbmesh-key") == token;
 }
 
+fn dbmesh_dataset_route(path: string, dataset: string) -> string {
+  let prefix = "/v1/datasets/" + dataset + "/";
+  if text_starts_with(path, prefix) {
+    return path[len(prefix)..len(path)];
+  }
+  return "";
+}
+
 // --------------------------------------------------------------- provider API
 fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
                  token: string) {
@@ -2670,6 +2712,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   }
   let path = http_target_path(request.target);
   let query = http_target_query(request.target);
+  let dataset_route = dbmesh_dataset_route(path, cfg.dataset);
   let route = dbmesh_route_label(request.method, path);
   if request.method == "OPTIONS" {
     let preflight = dbmesh_preflight_response(cfg, request.headers);
@@ -2707,30 +2750,54 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
                                       dbmesh_provider_metrics(cfg));
     }
   } else if request.method == "GET" && path == "/v1/manifest" {
-    let role = "production";
-    let write_mode = "central-first";
-    let operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"}]";
-    let offline = "{\"requires_grant\":true,\"max_events\":100}";
+    let role = cfg.role;
+    let write_mode = cfg.write_mode;
+    let access = cfg.access;
+    let operations = "[]";
+    let offline = "{\"requires_grant\":false,\"max_events\":0}";
+    let feed = "none";
+    if cfg.dataset == "items" {
+      operations = "[{\"type\":\"item.create\"},{\"type\":\"item.update\"},{\"type\":\"item.delete\"}]";
+      offline = "{\"requires_grant\":true,\"max_events\":100}";
+      feed = "poll";
+    }
     if cfg.kind == "edge" {
       role = "edge";
       write_mode = "none";
+      access = "authenticated";
       operations = "[]";
       offline = "{\"requires_grant\":false,\"max_events\":0}";
+      feed = "none";
     }
-    let manifest = "{\"schema\":\"dbmesh/manifest/v1\",\"name\":\"localhost/items\",\"datasets\":[{\"name\":\"items\",\"version\":" + str(cfg.dataset_version) + ",\"schema_version\":" + str(cfg.schema_version) + ",\"role\":" + dbmesh_json_quote(role) + ",\"access\":\"authenticated\",\"write_mode\":" + dbmesh_json_quote(write_mode) + ",\"primary_key\":[\"id\"],\"columns\":" + dbmesh_schema_columns_json(cfg) + ",\"operations\":" + operations + ",\"offline\":" + offline + ",\"sync\":{\"snapshot\":true,\"feed\":\"poll\",\"retention_seconds\":3600,\"page_size\":100}}]}";
+    let manifest = "{\"schema\":\"dbmesh/manifest/v1\",\"name\":";
+    manifest = manifest + dbmesh_json_quote("localhost/" + cfg.dataset);
+    manifest = manifest + ",\"datasets\":[{\"name\":";
+    manifest = manifest + dbmesh_json_quote(cfg.dataset);
+    manifest = manifest + ",\"version\":" + str(cfg.dataset_version);
+    manifest = manifest + ",\"schema_version\":" + str(cfg.schema_version);
+    manifest = manifest + ",\"role\":" + dbmesh_json_quote(role);
+    manifest = manifest + ",\"access\":" + dbmesh_json_quote(access);
+    manifest = manifest + ",\"write_mode\":" + dbmesh_json_quote(write_mode);
+    manifest = manifest + ",\"primary_key\":[\"" + cfg.primary_key + "\"]";
+    manifest = manifest + ",\"columns\":" + dbmesh_schema_columns_json(cfg);
+    manifest = manifest + ",\"operations\":" + operations;
+    manifest = manifest + ",\"offline\":" + offline;
+    manifest = manifest + ",\"sync\":{\"snapshot\":true,\"feed\":";
+    manifest = manifest + dbmesh_json_quote(feed);
+    manifest = manifest + ",\"retention_seconds\":3600,\"page_size\":100}}]}";
     response = dbmesh_json_response(200, "OK", manifest);
-  } else if request.method == "GET" && path == "/v1/datasets/items/schema" {
+  } else if request.method == "GET" && dataset_route == "schema" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
       response = dbmesh_json_response(200, "OK",
-          "{\"dataset\":\"items\",\"version\":" + str(cfg.dataset_version) +
+          "{\"dataset\":" + dbmesh_json_quote(cfg.dataset) +
+          ",\"version\":" + str(cfg.dataset_version) +
           ",\"schema_version\":" + str(cfg.schema_version) +
-          ",\"primary_key\":[\"id\"],\"columns\":" +
-          dbmesh_schema_columns_json(cfg) + "}");
+          ",\"primary_key\":[\"" + cfg.primary_key + "\"]" +
+          ",\"columns\":" + dbmesh_schema_columns_json(cfg) + "}");
     }
-  } else if request.method == "GET" &&
-            path == "/v1/datasets/items/snapshot" {
+  } else if request.method == "GET" && dataset_route == "snapshot" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
@@ -2740,8 +2807,7 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
                             dbmesh_now_ms() - started);
       return;
     }
-  } else if request.method == "GET" &&
-            path == "/v1/datasets/items/changes" {
+  } else if request.method == "GET" && dataset_route == "changes" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
     } else {
@@ -2763,6 +2829,9 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/outbox" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
+    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+      response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
+          "this dataset does not accept writes");
     } else if wdb != 0 {
       response = dbmesh_ingest_outbox(wdb, cfg, request.body);
     } else if cfg.kind == "postgres" {
@@ -2776,6 +2845,9 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/operations" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
+    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+      response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
+          "this dataset does not accept writes");
     } else if wdb != 0 {
       response = dbmesh_operation(wdb, request.body);
     } else if cfg.kind == "postgres" {
@@ -2789,6 +2861,9 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
   } else if request.method == "POST" && path == "/v1/offline-grants" {
     if !dbmesh_authorized(request.headers, token) {
       response = dbmesh_unauthorized();
+    } else if cfg.dataset != "items" || cfg.write_mode != "central-first" {
+      response = dbmesh_error_response(501, "NOT_IMPLEMENTED",
+          "this dataset does not accept grants");
     } else if wdb != 0 {
       response = dbmesh_issue_grant(wdb, cfg, request.body);
     } else if cfg.kind == "postgres" {
@@ -3959,6 +4034,14 @@ fn dbmesh_loopback() -> bytes {
   return address;
 }
 
+fn dbmesh_probe_table(cfg: SourceConfig) -> bool {
+  let empty = List[DbValue]();
+  let result = dbmesh_source_query(cfg,
+      "select 1 from " + dbmesh_source_table(cfg) + " where " +
+      dbmesh_source_live(cfg) + " limit 1", empty);
+  return db_result_ok(ref result);
+}
+
 fn dbmesh_serve(config_path: string) {
   let cfg = dbmesh_config_load(config_path);
   if !dbmesh_schema_valid(cfg) {
@@ -3967,14 +4050,24 @@ fn dbmesh_serve(config_path: string) {
   }
   let wdb = 0;
   if cfg.kind == "sqlite" {
-    wdb = sqlite_open(cfg.sqlite);
-    if wdb == 0 || !dbmesh_init_writer(wdb) {
-      print("dbmesh: cannot open writer: " + sqlite_open_error());
-      if wdb != 0 { sqlite_close(wdb); }
+    if cfg.dataset == "items" {
+      wdb = sqlite_open(cfg.sqlite);
+      if wdb == 0 || !dbmesh_init_writer(wdb) {
+        print("dbmesh: cannot open writer: " + sqlite_open_error());
+        if wdb != 0 { sqlite_close(wdb); }
+        return;
+      }
+    } else if !dbmesh_probe_table(cfg) {
+      print("dbmesh: dataset table is not readable: " + cfg.dataset);
       return;
     }
   } else if cfg.kind == "postgres" || cfg.kind == "mysql" {
-    if !dbmesh_init_remote(cfg) { return; }
+    if cfg.dataset == "items" {
+      if !dbmesh_init_remote(cfg) { return; }
+    } else if !dbmesh_probe_table(cfg) {
+      print("dbmesh: dataset table is not readable: " + cfg.dataset);
+      return;
+    }
   } else if cfg.kind == "edge" {
     let probe = sqlite_open_readonly(cfg.sqlite);
     if probe == 0 {
@@ -4035,7 +4128,7 @@ fn dbmesh_json_db_value(ref doc: JsonDoc, idx: int) -> DbValue {
 
 fn dbmesh_fetch_schema(cfg: SourceConfig) -> SchemaInfo {
   let empty = List[string]();
-  let response = dbmesh_http_get(cfg.port, "/v1/datasets/items/schema",
+  let response = dbmesh_http_get(cfg.port, "/v1/datasets/" + cfg.dataset + "/schema",
                                  cfg.token, cfg.response_max_bytes);
   if !dbmesh_response_success(response) {
     return SchemaInfo { ok: false,
@@ -4146,7 +4239,7 @@ fn dbmesh_sink_set_schema_version(cfg: SourceConfig, version: int) -> bool {
       empty);
   let params = List[DbValue]();
   push(ref params, db_int(version));
-  push(ref params, db_text("items"));
+  push(ref params, db_text(cfg.dataset));
   let result = dbmesh_sink_exec(cfg,
       "update dbmesh_sync_state set schema_version = ? where dataset = ?",
       params);
@@ -4155,7 +4248,7 @@ fn dbmesh_sink_set_schema_version(cfg: SourceConfig, version: int) -> bool {
 
 fn dbmesh_sink_schema_version(cfg: SourceConfig) -> int {
   let params = List[DbValue]();
-  push(ref params, db_text("items"));
+  push(ref params, db_text(cfg.dataset));
   let result = dbmesh_sink_query(cfg,
       "select schema_version from dbmesh_sync_state where dataset = ?",
       params);
@@ -4482,7 +4575,7 @@ fn dbmesh_apply_changes(cfg: SourceConfig, schema: SchemaInfo,
   let doc = json_new();
   json_parse_into(ref doc, text);
   let changes = json_object_get(ref doc, 0, "changes");
-  if changes < 0 { return dbmesh_get_state_cfg(cfg, "items", "cursor_pos"); }
+  if changes < 0 { return dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos"); }
   let count = json_array_len(ref doc, changes);
   let i = 0;
   while i < count {
@@ -4502,9 +4595,22 @@ fn dbmesh_apply_changes(cfg: SourceConfig, schema: SchemaInfo,
     i = i + 1;
   }
   let cursor_idx = json_object_get(ref doc, 0, "next_cursor");
-  if cursor_idx < 0 { return dbmesh_get_state_cfg(cfg, "items", "cursor_pos"); }
+  if cursor_idx < 0 { return dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos"); }
   return json_int(ref doc, cursor_idx);
 }
+fn dbmesh_manifest_feed(text: string) -> string {
+  let doc = json_new();
+  json_parse_into(ref doc, text);
+  let datasets = json_object_get(ref doc, 0, "datasets");
+  if datasets < 0 || json_array_len(ref doc, datasets) == 0 { return ""; }
+  let first = json_array_at(ref doc, datasets, 0);
+  let sync = json_object_get(ref doc, first, "sync");
+  if sync < 0 { return ""; }
+  let feed = json_object_get(ref doc, sync, "feed");
+  if feed < 0 { return ""; }
+  return json_string(ref doc, feed);
+}
+
 fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
   if !dbmesh_sink_setup(cfg) {
     print("dbmesh: cannot open sink");
@@ -4516,6 +4622,7 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
     print("dbmesh: manifest failed: " + manifest.error + " " + manifest.body);
     return false;
   }
+  let feed = dbmesh_manifest_feed(manifest.body);
   let schema = dbmesh_fetch_schema(cfg);
   if !schema.ok {
     print("dbmesh: schema failed: " + schema.error);
@@ -4523,8 +4630,12 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
   }
   if !dbmesh_sink_ensure_schema(cfg, schema) { return false; }
   let stored_schema = dbmesh_sink_schema_version(cfg);
-  let cursor = dbmesh_get_state_cfg(cfg, "items", "cursor_pos");
-  let watermark = dbmesh_get_state_cfg(cfg, "items", "watermark_pos");
+  let cursor = dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos");
+  let watermark = dbmesh_get_state_cfg(cfg, cfg.dataset, "watermark_pos");
+  if feed == "none" {
+    cursor = 0;
+    watermark = 0;
+  }
   if stored_schema != schema.schema_version {
     cursor = 0;
     watermark = 0;
@@ -4535,7 +4646,7 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
     let page = 1;
     while page > 0 {
       let response = dbmesh_http_get(cfg.port,
-          "/v1/datasets/items/snapshot?page=" + str(page) +
+          "/v1/datasets/" + cfg.dataset + "/snapshot?page=" + str(page) +
           "&limit=" + str(DBMESH_PAGE_SIZE), cfg.token,
           cfg.response_max_bytes);
       if !dbmesh_response_success(response) {
@@ -4546,13 +4657,13 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
       page = dbmesh_apply_snapshot(cfg, schema, response.body);
     }
     cursor = watermark;
-    if !dbmesh_set_state_cfg(cfg, "items", cursor, watermark) { return false; }
+    if !dbmesh_set_state_cfg(cfg, cfg.dataset, cursor, watermark) { return false; }
   }
 
   let more = true;
   while more {
     let response = dbmesh_http_get(cfg.port,
-        "/v1/datasets/items/changes?cursor=" + str(cursor) +
+        "/v1/datasets/" + cfg.dataset + "/changes?cursor=" + str(cursor) +
         "&limit=" + str(DBMESH_PAGE_SIZE), cfg.token,
         cfg.response_max_bytes);
     if !dbmesh_response_success(response) {
@@ -4569,11 +4680,11 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
     if count == 0 && cursor > new_watermark {
       // A sink cursor from the pre-CDC version counter can be ahead of the
       // change-log sequence; reset once and take a fresh snapshot.
-      let ignored = dbmesh_set_state_cfg(cfg, "items", 0, new_watermark);
+      let ignored = dbmesh_set_state_cfg(cfg, cfg.dataset, 0, new_watermark);
       return dbmesh_sync_cfg(cfg);
     }
     cursor = dbmesh_apply_changes(cfg, schema, response.body);
-    if !dbmesh_set_state_cfg(cfg, "items", cursor, watermark) { return false; }
+    if !dbmesh_set_state_cfg(cfg, cfg.dataset, cursor, watermark) { return false; }
     more = dbmesh_response_has_more(response.body);
     if count == 0 { more = false; }
   }

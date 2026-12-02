@@ -22,4 +22,8 @@ Primeira versão executável do DBMesh.
 - daemon de sincronização contínua;
 - edge placement com espelho local read-only;
 - `sleep_ms` portátil no compilador Seed (nanosleep/Sleep);
+- publicação de datasets genéricos read-only (`dataset`/`table`/`columns`/
+  `role`/`write_mode`), com manifesto, schema, snapshot, query, registry e
+  federation próprios;
+- `SCOPE_V0_1.md` com o escopo explícito da versão;
 - E2E Linux, Windows e macOS arm64 para as funcionalidades acima.

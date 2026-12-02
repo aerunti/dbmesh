@@ -34,6 +34,12 @@ sink, edge, registry e daemon.
 | `outbox_lease_ms` | `30000` | duração do lease |
 | `outbox_base_backoff_ms` | `1000` | backoff inicial |
 | `outbox_max_backoff_ms` | `60000` | teto do backoff |
+| `dataset` | `items` | nome publicado (rota/estado/manifesto) |
+| `table` | vazio | tabela/view de origem; vazio usa `dataset` |
+| `primary_key` | `id` | coluna publicada como chave primária |
+| `role` | `production` | `production`, `reference` ou `edge` |
+| `access` | `authenticated` | metadado de acesso do manifesto |
+| `write_mode` | `central-first` | `central-first` ou `none` |
 | `dataset_version` | `1` | versão publicada do dataset |
 | `schema_version` | `1` | versão do schema (muda → re-snapshot) |
 | `column` | quatro colunas padrão | `nome|tipo`; repetível |
@@ -140,6 +146,31 @@ provider=p1|127.0.0.1:18585|secret|90
 provider=p2|127.0.0.1:18590|secret|10
 metrics_outbox_db=/var/lib/dbmesh/sink.db
 ```
+
+### 1.9 Dataset genérico read-only
+
+```ini
+kind=sqlite
+sqlite=/var/lib/dbmesh/source.db
+port=18593
+token=secret
+dataset=catalog
+table=catalog
+role=reference
+access=authenticated
+write_mode=none
+schema_version=1
+column=id|int64
+column=sku|text
+column=name|text
+column=price|text
+column=version|int64
+```
+
+O provider publica `/v1/datasets/catalog/{schema,snapshot,changes}` e
+`/v1/query`. O manifesto sai com `role=reference`, `write_mode=none`,
+`operations=[]` e `sync.feed=none`. O consumer refaz o snapshot completo a cada
+sync. Escritas/grants/CDC por trigger continuam restritos a `items`.
 
 ### 1.8 Ed25519
 
@@ -385,7 +416,19 @@ curl --cacert ca.pem --cert client.pem --key client.key \
   https://localhost:18620/v1/health
 ```
 
-### 4.5 Schema evolution
+### 4.5 Dataset genérico
+
+```sh
+./out/dbmesh serve catalog-provider.conf
+./out/dbmesh sync-config catalog-sink.conf
+./out/dbmesh dump-config catalog-sink.conf
+curl -H 'Authorization: Bearer secret' \
+  'http://127.0.0.1:18593/v1/datasets/catalog/snapshot?page=1&limit=10'
+```
+
+O registry descobre o dataset e a federation consulta pelo nome `catalog`.
+
+### 4.6 Schema evolution
 
 ```ini
 schema_version=2
