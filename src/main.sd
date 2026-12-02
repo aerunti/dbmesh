@@ -8094,6 +8094,10 @@ fn dbmesh_ed25519_sign(seed_hex: string, message: string) {
   let signature = ed25519_sign(seed, bytes(message));
   print(text_hex_encode_string(signature));
 }
+// NOTE: keep the SQL CRUD block near the end of the file. The
+// seed-release macOS backend mislabels a data->code relocation when
+// these functions are emitted before the provider handlers
+// ("data code pointer ... has no label").
 // --------------------------------------------------------------- SQL CRUD
 // `/v1/exec`, `/v1/batch` and `/v1/transaction` are the pg-api-shaped escape
 // hatch. They are opt-in (`sql_allow_write`), audited, and execute against the
