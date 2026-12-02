@@ -37,6 +37,9 @@ registry and daemon.
 | `oidc_jwks_file` | empty | JWKS JSON file with an RSA key |
 | `oidc_hmac_secret` | empty | HS256 shared secret |
 | `oidc_clock_skew_seconds` | `60` | leeway for `exp`/`nbf`/`iat` |
+| `expose_column` | empty | published column allowlist; repeatable |
+| `tenant_column` | empty | row-filter column |
+| `tenant_value` | empty | row-filter value for this provider |
 | `outbox_max_attempts` | `5` | attempts before dead-letter |
 | `outbox_batch_limit` | `100` | events per claim |
 | `outbox_lease_ms` | `30000` | lease duration |
@@ -234,6 +237,28 @@ The JWT must have the configured `iss`, an `aud` that matches (string or array
 member), a future `exp`, and a valid `nbf`/`iat` when present. `HS256` uses the
 shared secret; `RS256` uses the PEM key or the first RSA key in the JWKS file.
 The same bearer value is also accepted from `X-DBMesh-Key`.
+
+### 1.11 Row and column policies
+
+```ini
+dataset=items
+write_mode=none
+expose_column=id
+expose_column=name
+expose_column=version
+tenant_column=tenant_id
+tenant_value=acme
+```
+
+- the manifest and `/schema` expose only the `expose_column` entries;
+- snapshot, changes and `/v1/query` select only those columns and add
+  `tenant_column = tenant_value`;
+- query filters/columns outside the allowlist return `400 INVALID_COLUMN`;
+- the allowlist must include `id` and `version`;
+- policy datasets are read-only (`write_mode=central-first` is refused at
+  startup);
+- change events for rows outside the tenant are skipped, including physical
+  deletes (the change log does not store the tenant).
 
 ## 2. CLI
 
@@ -549,6 +574,7 @@ does not drop old sink columns.
 | `EVENT_SIGNATURE_INVALID` | wrong event signature or key |
 | `MANIFEST_SIGNATURE_INVALID` | wrong manifest key or tampered manifest |
 | 401 with a JWT | wrong issuer/audience, expired token or signature mismatch |
+| `INVALID_COLUMN` | query column outside the published allowlist |
 | `BATCH_CHECKSUM_INVALID` | corrupted snapshot/change body |
 | `PAGE_TOO_LARGE` | raise `page_max_bytes`/`response_max_bytes` |
 | `sync ok` but no rows | check `dump-config` and `schema_version` |

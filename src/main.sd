@@ -124,6 +124,9 @@ struct SourceConfig {
   oidc_jwks_file: string;
   oidc_hmac_secret: string;
   oidc_clock_skew_seconds: int;
+  policy_columns: List[string];
+  tenant_column: string;
+  tenant_value: string;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -175,6 +178,8 @@ fn dbmesh_config_default() -> SourceConfig {
                         oidc_issuer: "", oidc_audience: "",
                         oidc_public_key_file: "", oidc_jwks_file: "",
                         oidc_hmac_secret: "", oidc_clock_skew_seconds: 60,
+                        policy_columns: List[string](),
+                        tenant_column: "", tenant_value: "",
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -235,6 +240,9 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "oidc_clock_skew_seconds" {
     cfg.oidc_clock_skew_seconds = int(value);
   }
+  else if key == "expose_column" { push(ref cfg.policy_columns, value); }
+  else if key == "tenant_column" { cfg.tenant_column = value; }
+  else if key == "tenant_value" { cfg.tenant_value = value; }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
   else if key == "outbox_lease_ms" { cfg.outbox_lease_ms = int(value); }
@@ -299,6 +307,56 @@ fn dbmesh_config_load(path: string) -> SourceConfig {
   return cfg;
 }
 
+fn dbmesh_public_columns(cfg: SourceConfig) -> List[string] {
+  let out = List[string]();
+  let i = 0;
+  while i < len(cfg.schema_columns) {
+    let name = dbmesh_schema_name(get(ref cfg.schema_columns, i));
+    let allowed = len(cfg.policy_columns) == 0;
+    let p = 0;
+    while p < len(cfg.policy_columns) {
+      if get(ref cfg.policy_columns, p) == name { allowed = true; }
+      p = p + 1;
+    }
+    if allowed { push(ref out, name); }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn dbmesh_public_has(cfg: SourceConfig, name: string) -> bool {
+  let cols = dbmesh_public_columns(cfg);
+  let i = 0;
+  while i < len(cols) {
+    if get(ref cols, i) == name { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn dbmesh_policy_active(cfg: SourceConfig) -> bool {
+  return cfg.tenant_column != "" && cfg.tenant_value != "";
+}
+
+fn dbmesh_sql_literal(text: string) -> string {
+  let out = "'";
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 39 {
+      out = out + "''";
+    } else {
+      out = out + text[i..i + 1];
+    }
+    i = i + 1;
+  }
+  return out + "'";
+}
+
+fn dbmesh_policy_and(cfg: SourceConfig) -> string {
+  if !dbmesh_policy_active(cfg) { return ""; }
+  return " and " + cfg.tenant_column + " = " + dbmesh_sql_literal(cfg.tenant_value);
+}
+
 fn dbmesh_schema_name(entry: string) -> string {
   let bar = text_find(entry, "|");
   if bar < 0 { return entry; }
@@ -313,12 +371,13 @@ fn dbmesh_schema_type(entry: string) -> string {
 
 fn dbmesh_schema_columns_json(cfg: SourceConfig) -> string {
   let out = "[";
+  let cols = dbmesh_public_columns(cfg);
   let i = 0;
-  while i < len(cfg.schema_columns) {
+  while i < len(cols) {
     if i > 0 { out = out + ","; }
-    let entry = get(ref cfg.schema_columns, i);
-    out = out + "{\"name\":" + dbmesh_json_quote(dbmesh_schema_name(entry)) +
-          ",\"type\":" + dbmesh_json_quote(dbmesh_schema_type(entry)) + "}";
+    let name = get(ref cols, i);
+    out = out + "{\"name\":" + dbmesh_json_quote(name) +
+          ",\"type\":" + dbmesh_json_quote(dbmesh_schema_type_of(cfg, name)) + "}";
     i = i + 1;
   }
   return out + "]";
@@ -326,11 +385,11 @@ fn dbmesh_schema_columns_json(cfg: SourceConfig) -> string {
 
 fn dbmesh_schema_names_json(cfg: SourceConfig) -> string {
   let out = "[";
+  let cols = dbmesh_public_columns(cfg);
   let i = 0;
-  while i < len(cfg.schema_columns) {
+  while i < len(cols) {
     if i > 0 { out = out + ","; }
-    out = out + dbmesh_json_quote(
-        dbmesh_schema_name(get(ref cfg.schema_columns, i)));
+    out = out + dbmesh_json_quote(get(ref cols, i));
     i = i + 1;
   }
   return out + "]";
@@ -338,10 +397,11 @@ fn dbmesh_schema_names_json(cfg: SourceConfig) -> string {
 
 fn dbmesh_schema_select(cfg: SourceConfig) -> string {
   let out = "";
+  let cols = dbmesh_public_columns(cfg);
   let i = 0;
-  while i < len(cfg.schema_columns) {
+  while i < len(cols) {
     if i > 0 { out = out + ","; }
-    out = out + dbmesh_schema_name(get(ref cfg.schema_columns, i));
+    out = out + get(ref cols, i);
     i = i + 1;
   }
   return out;
@@ -783,7 +843,8 @@ fn dbmesh_dataset_metrics_json(cfg: SourceConfig) -> string {
   let params = List[DbValue]();
   let result = dbmesh_source_query(cfg,
       "select coalesce(max(version), 0), coalesce(min(version), 0), count(*) from " +
-      dbmesh_source_table(cfg) + " where " + dbmesh_source_live(cfg), params);
+      dbmesh_source_table(cfg) + " where " + dbmesh_source_live(cfg) +
+      dbmesh_policy_and(cfg), params);
   let watermark = 0;
   let min_version = 0;
   let rows = 0;
@@ -951,16 +1012,26 @@ fn dbmesh_watermark(cfg: SourceConfig) -> int {
   return dbmesh_cdc_watermark(cfg);
 }
 
+fn dbmesh_source_row_visible(cfg: SourceConfig, id: int) -> bool {
+  if !dbmesh_policy_active(cfg) { return true; }
+  let params = List[DbValue]();
+  push(ref params, db_int(id));
+  let result = dbmesh_source_query(cfg,
+      "select 1 from " + dbmesh_source_table(cfg) + " where " +
+      cfg.primary_key + " = ?" + dbmesh_policy_and(cfg), params);
+  return db_result_ok(ref result) && db_result_row_count(ref result) > 0;
+}
+
 fn dbmesh_item_current(cfg: SourceConfig, id: int) -> DbResult {
   let params = List[DbValue]();
   push(ref params, db_int(id));
   return dbmesh_source_query(cfg,
       "select " + dbmesh_schema_select(cfg) +
-      " from " + dbmesh_source_table(cfg) + " where id = ? and " +
-      dbmesh_source_live(cfg), params);
+      " from " + dbmesh_source_table(cfg) + " where " + cfg.primary_key +
+      " = ? and " + dbmesh_source_live(cfg) + dbmesh_policy_and(cfg), params);
 }
 fn dbmesh_query_column_ok(cfg: SourceConfig, name: string) -> bool {
-  return dbmesh_schema_has(cfg, name);
+  return dbmesh_public_has(cfg, name);
 }
 
 fn dbmesh_query_op_sql(op: string) -> string {
@@ -1006,9 +1077,10 @@ fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
     }
   }
   if len(columns) == 0 {
+    let public_cols = dbmesh_public_columns(cfg);
     let s = 0;
-    while s < len(cfg.schema_columns) {
-      push(ref columns, dbmesh_schema_name(get(ref cfg.schema_columns, s)));
+    while s < len(public_cols) {
+      push(ref columns, get(ref public_cols, s));
       s = s + 1;
     }
   }
@@ -1060,8 +1132,8 @@ fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
   if limit > 1000 { limit = 1000; }
   push(ref params, db_int(limit));
   let sql = "select " + select_list + " from " + dbmesh_source_table(cfg) +
-            " where " + dbmesh_source_live(cfg) + where +
-            " order by id limit ?";
+            " where " + dbmesh_source_live(cfg) + dbmesh_policy_and(cfg) +
+            where + " order by " + cfg.primary_key + " limit ?";
   let result = dbmesh_source_query(cfg, sql, params);
   g_metrics_query_count = g_metrics_query_count + 1;
   if !db_result_ok(ref result) {
@@ -1156,7 +1228,7 @@ fn dbmesh_snapshot(cfg: SourceConfig, query: string) -> SnapshotResult {
   let rows = dbmesh_source_query(cfg,
       "select " + dbmesh_schema_select(cfg) +
       " from " + dbmesh_source_table(cfg) + " where " +
-      dbmesh_source_live(cfg) +
+      dbmesh_source_live(cfg) + dbmesh_policy_and(cfg) +
       " order by version, id limit ? offset ?", params);
   if !db_result_ok(ref rows) {
     return SnapshotResult { ok: false, body: "", error: "QUERY_ERROR|" + db_result_error(ref rows) };
@@ -1171,7 +1243,8 @@ fn dbmesh_snapshot(cfg: SourceConfig, query: string) -> SnapshotResult {
     if r > 0 { body = body + ","; }
     body = body + "[";
     let c = 0;
-    while c < len(cfg.schema_columns) {
+    let public_cols = dbmesh_public_columns(cfg);
+    while c < len(public_cols) {
       if c > 0 { body = body + ","; }
       body = body + dbmesh_value_json(db_result_value(ref rows, r, c));
       c = c + 1;
@@ -1267,7 +1340,7 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
   let params = List[DbValue]();
   push(ref params, db_int(cursor));
   push(ref params, db_int(limit));
-  let schema_count = len(cfg.schema_columns);
+  let schema_count = len(dbmesh_public_columns(cfg));
   let rows = dbmesh_source_query(cfg,
       "select seq, item_id, op, version from " + dbmesh_cdc_log_table(cfg) +
       " where seq > ? order by seq limit ?",
@@ -1278,18 +1351,22 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
   let count = db_result_row_count(ref rows);
   let body = "{\"changes\":[";
   let next_cursor = cursor;
+  let emitted = 0;
   let r = 0;
   while r < count {
-    if r > 0 { body = body + ","; }
     let seq = db_as_int(db_result_value(ref rows, r, 0));
     let item_id = db_as_int(db_result_value(ref rows, r, 1));
     let op = db_as_text(db_result_value(ref rows, r, 2));
     let version = db_as_int(db_result_value(ref rows, r, 3));
     next_cursor = seq;
-    let current = dbmesh_item_current(cfg, item_id);
-    let alive = db_result_ok(ref current) &&
-                db_result_row_count(ref current) > 0;
-    body = body + "{\"op\":";
+    let visible = dbmesh_source_row_visible(cfg, item_id);
+    if visible {
+      if emitted > 0 { body = body + ","; }
+      emitted = emitted + 1;
+      let current = dbmesh_item_current(cfg, item_id);
+      let alive = db_result_ok(ref current) &&
+                  db_result_row_count(ref current) > 0;
+      body = body + "{\"op\":";
     if op == "delete" || !alive {
       body = body + "\"delete\",\"key\":[" + str(item_id) +
              "],\"version\":" + str(version) + "}";
@@ -1302,7 +1379,8 @@ fn dbmesh_changes(cfg: SourceConfig, query: string) -> string {
         body = body + dbmesh_value_json(db_result_value(ref current, 0, c));
         c = c + 1;
       }
-      body = body + "],\"version\":" + str(version) + "}";
+        body = body + "],\"version\":" + str(version) + "}";
+      }
     }
     r = r + 1;
   }
@@ -4870,6 +4948,20 @@ fn dbmesh_serve(config_path: string) {
   dbmesh_oidc_prepare(cfg);
   if !dbmesh_schema_valid(cfg) {
     print("dbmesh: invalid schema_columns configuration");
+    return;
+  }
+  if cfg.tenant_column != "" && cfg.tenant_value == "" {
+    print("dbmesh: tenant_column requires tenant_value");
+    return;
+  }
+  if (len(cfg.policy_columns) > 0 || cfg.tenant_column != "") &&
+     cfg.write_mode == "central-first" {
+    print("dbmesh: policy datasets are read-only (set write_mode=none)");
+    return;
+  }
+  if len(cfg.policy_columns) > 0 &&
+     (!dbmesh_public_has(cfg, "id") || !dbmesh_public_has(cfg, "version")) {
+    print("dbmesh: expose_column must include id and version");
     return;
   }
   let wdb = 0;

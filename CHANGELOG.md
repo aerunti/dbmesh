@@ -42,4 +42,7 @@ First executable DBMesh release.
   `require_batch_checksum` to require them;
 - OIDC bearer JWTs alongside the API key: HS256, RS256 with a PEM public key or
   a JWKS RSA key, validating issuer, audience, expiry and signature;
+- per-dataset row and column policies: `expose_column` allowlist and
+  `tenant_column`/`tenant_value` filter enforced on schema, snapshot, changes
+  and query;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

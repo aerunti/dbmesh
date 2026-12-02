@@ -12,6 +12,7 @@ explicitly out of scope.
 | Consumer/sink (SQLite/PostgreSQL/MySQL/MariaDB) | delivered |
 | Signed manifest (HMAC-SHA256/Ed25519), Bearer auth, paginated snapshot | delivered |
 | OIDC JWT auth (HS256/RS256 via PEM or JWKS) alongside the API key | delivered |
+| Row/column policies (`expose_column`, `tenant_column`/`tenant_value`) | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -81,7 +82,6 @@ column=version|int64
 
 - Domain handlers beyond create/update/delete: `items` uses
   `item.create/update/delete` and generic datasets use `<dataset>.*`.
-- Row/column policies per tenant/column (FR-09).
 - Read-only SQL over published views (only the restricted `/v1/query` exists).
 - Grant value limits (FR-31), contingency activation/termination audit (FR-32),
   local record+outbox transaction (FR-33), `needs_review` (FR-36) and the full
@@ -96,9 +96,9 @@ column=version|int64
 
 - `tests/e2e.sh`/`e2e.ps1` green on Linux, Windows and macOS arm64.
 - `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
-  `manifest-signature-e2e.sh`, `public-read-e2e.sh`, `checksum-e2e.sh` and
-  `oidc-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and macOS; the matching
-  `.ps1` suites on Windows.
+  `manifest-signature-e2e.sh`, `public-read-e2e.sh`, `checksum-e2e.sh`,
+  `oidc-e2e.sh` and `policy-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and
+  macOS; the matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
 

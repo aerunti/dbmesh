@@ -140,7 +140,7 @@ The E2E suites expect local servers:
 | `mariadb-e2e.sh` | MariaDB 11 on `127.0.0.1:3308` |
 | `cdc-e2e.sh postgres|mysql` | the servers above |
 | `generic-cdc-e2e.sh`, `generic-write-e2e.sh`, `manifest-signature-e2e.sh`, `public-read-e2e.sh` (postgres/mysql) | the servers above |
-| `checksum-e2e.sh`, `oidc-e2e.sh` (postgres/mysql) | the servers above |
+| `checksum-e2e.sh`, `oidc-e2e.sh`, `policy-e2e.sh` (postgres/mysql) | the servers above |
 
 Example with containers:
 

@@ -1458,7 +1458,9 @@ metrics remain authenticated. Snapshot and change batches carry a SHA-256
 checksum covering the body; the consumer verifies it and can require it with
 `require_batch_checksum`. OIDC bearer JWTs are accepted alongside the API key:
 HS256 with a shared secret, RS256 with a PEM public key or a JWKS RSA key, with
-`iss`, `aud`, `exp` and signature validation. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
+`iss`, `aud`, `exp` and signature validation. Per-dataset row/column policies
+(`expose_column`, `tenant_column`/`tenant_value`) are enforced on schema,
+snapshot, changes and query; policy datasets are read-only. Registry trust/ranking implemented (`trust`, `rank`, `min_trust`). Federation
 with pushdown, inner/left join, count/sum and group_by implemented. Portable wall
 clock (`clock_epoch_ms`/`time_now_ms`) used for grants and
 timestamps; `clock_monotonic_ms` remains for deadlines/backoff.

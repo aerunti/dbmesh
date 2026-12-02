@@ -39,6 +39,9 @@
 - Bearer/API-key auth; `access=public` allows anonymous reads under rate limit;
 - OIDC JWT auth alongside the API key: HS256, RS256 with a PEM public key or a
   JWKS RSA key, validating issuer, audience, expiry and signature;
+- per-dataset row/column policies: `expose_column` allowlist and
+  `tenant_column`/`tenant_value` filter enforced on schema, snapshot, changes
+  and query; policy datasets are read-only;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -164,7 +167,11 @@
   backward-compatible batches without checksum;
 - `tests/oidc-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — API key and OIDC
   JWT paths, HS256/RS256 PEM/JWKS, array audience, expired token, wrong
-  issuer/audience, tampered signature and JWT-authenticated write.
+  issuer/audience, tampered signature and JWT-authenticated write;
+- `tests/policy-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — column allowlist,
+  tenant row filter on manifest/schema/snapshot/changes/query, hidden column
+  rejection, two tenants, unfiltered provider, filtered consumer sync and
+  read-only enforcement.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -189,6 +196,7 @@ pwsh -File tests/manifest-signature-e2e.ps1 => ok
 pwsh -File tests/public-read-e2e.ps1        => ok
 pwsh -File tests/checksum-e2e.ps1           => ok
 pwsh -File tests/oidc-e2e.ps1               => ok
+pwsh -File tests/policy-e2e.ps1             => ok
 ```
 
 ### Linux
@@ -217,6 +225,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Row and column policies
+
+```text
+bash tests/policy-e2e.sh sqlite   => ok (sqlite policy)
+bash tests/policy-e2e.sh postgres => ok (postgres policy)
+bash tests/policy-e2e.sh mysql    => ok (mysql policy)
+pwsh -File tests/policy-e2e.ps1   => ok
+```
+
+A provider with `expose_column`/`tenant_column`/`tenant_value` publishes only
+the allowed columns and rows for that tenant. Snapshot, changes and query hide
+other tenants and hidden columns; the consumer syncs only the visible subset.
+Policy datasets are read-only and must expose `id` and `version`.
 
 ### OIDC
 
@@ -295,7 +317,6 @@ bash tests/mariadb-e2e.sh
 ### DBMesh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
-- row/column policies (FR-09);
 - read-only SQL over published views (FR-11/FR-13);
 - grant value limits (FR-31), contingency audit (FR-32), local record+outbox
   transaction (FR-33), `needs_review` (FR-36) and full offline statuses

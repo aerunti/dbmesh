@@ -23,6 +23,7 @@ published datasets with a declared schema and declared operations.
 | Transport | HTTP/1.1, chunked snapshot >10 MiB, HTTPS/mTLS at the terminator |
 | Authentication | Bearer API key / `X-DBMesh-Key`, OIDC JWT (HS256/RS256, PEM or JWKS); `access=public` allows anonymous reads under rate limit |
 | Reading | signed manifest, schema, paginated snapshot, CDC change feed, read-only query |
+| Policies | per-dataset column allowlist and tenant row filter on every read path |
 | CDC | change log + triggers per published table on all four sources |
 | Datasets | `items` and generic datasets with central-first writes and CDC (`catalog`, ...) |
 | Writes | `POST /v1/operations` central-first, idempotent, `expected_version` |
@@ -200,6 +201,9 @@ bash tests/checksum-e2e.sh mysql /path/to/seedc
 bash tests/oidc-e2e.sh sqlite /path/to/seedc
 bash tests/oidc-e2e.sh postgres /path/to/seedc
 bash tests/oidc-e2e.sh mysql /path/to/seedc
+bash tests/policy-e2e.sh sqlite /path/to/seedc
+bash tests/policy-e2e.sh postgres /path/to/seedc
+bash tests/policy-e2e.sh mysql /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -225,6 +229,7 @@ pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/public-read-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/checksum-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/oidc-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/policy-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 
@@ -252,8 +257,11 @@ PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see
   snapshot, changes, query); writes, grants, outbox and metrics still require a
   token.
 - OIDC validates issuer, audience, expiry and signature (HS256 with a shared
-  secret, RS256 with a PEM public key or a JWKS key file); row/column policies
-  do not exist yet.
+  secret, RS256 with a PEM public key or a JWKS key file).
+- Row/column policies use `expose_column`, `tenant_column` and `tenant_value`;
+  policy datasets are read-only and must expose `id` and `version`. Physical
+  deletes of rows outside the tenant filter are not emitted (no tenant data in
+  the change log).
 - Old cursors (based on `version`) are migrated with a fresh snapshot when they
   are ahead of the change-log sequence.
 - Federation is read-only and does no sharding/rebalancing.
