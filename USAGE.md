@@ -29,6 +29,7 @@ sink, edge, registry e daemon.
 | `page_max_bytes` | `33554432` | limite de página no snapshot chunked |
 | `response_max_bytes` | `33554432` | limite de resposta no consumer |
 | `require_event_signature` | `false` | exige assinatura também em lotes online |
+| `require_manifest_signature` | `false` | consumer exige manifesto assinado |
 | `outbox_max_attempts` | `5` | tentativas antes de dead-letter |
 | `outbox_batch_limit` | `100` | eventos por claim |
 | `outbox_lease_ms` | `30000` | duração do lease |
@@ -253,6 +254,28 @@ curl -H 'Authorization: Bearer secret' \
 
 O manifesto declara `role`, `write_mode`, colunas, operações e parâmetros de
 sync. Um edge publica `role: "edge"` e `write_mode: "none"`.
+
+Quando o provider tem `grant_secret` ou chaves Ed25519, o manifesto inclui
+`"signature"` no fim do corpo, cobrindo o JSON sem esse campo. O consumer
+verifica automaticamente se tiver a mesma chave; para exigir assinatura use:
+
+```ini
+# provider
+grant_secret=segredo
+# ou
+signature_scheme=ed25519
+grant_public_key=<hex>
+grant_private_key=<hex>
+
+# consumer
+grant_secret=segredo
+require_manifest_signature=1
+```
+
+Sem `require_manifest_signature`, um manifesto não assinado continua aceito
+para compatibilidade; com a flag, ausência/invalidade falha o sync
+(`MANIFEST_SIGNATURE_REQUIRED`, `MANIFEST_SIGNATURE_INVALID`,
+`MANIFEST_SIGNATURE_UNAVAILABLE`).
 
 ### 3.2 Snapshot
 

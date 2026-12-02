@@ -57,6 +57,8 @@
 - escrita central-first em datasets genéricos: `<dataset>.create/update/delete`,
   idempotência, `expected_version`, versão atribuída pelo servidor e CDC;
 - grants offline e outbox para datasets genéricos, com allowlist por operação;
+- manifesto assinado com HMAC-SHA256/Ed25519 quando o provider tem chave e
+  verificação no consumer (`require_manifest_signature` opcional para exigir);
 
 - consumer CLI;
 - manifesto `dbmesh/manifest/v1` com dataset `items`;
@@ -155,6 +157,10 @@
   `tests/generic-write-e2e.ps1` - operações central-first em dataset genérico,
   idempotência, `expected_version`, delete, CDC, grant offline, allowlist e
   limite de eventos;
+- `tests/manifest-signature-e2e.sh` (SQLite/PostgreSQL/MySQL) e
+  `tests/manifest-signature-e2e.ps1` - assinatura HMAC/Ed25519 do manifesto,
+  sync com a chave correta, chave errada, manifesto ausente e
+  `require_manifest_signature`;
 - `tests/cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e `tests/cdc-e2e.ps1` -
   triggers, sequência do change log, upsert/update/delete e ausência de replay;
 - `tests/daemon-e2e.sh` / `tests/daemon-e2e.ps1` - daemon com ciclos
@@ -413,6 +419,30 @@ pwsh -File tests/generic-cdc-e2e.ps1
 pwsh -File tests/generic-write-e2e.ps1
 => ok
 ```
+
+### Manifesto assinado
+
+```text
+Linux:
+bash tests/manifest-signature-e2e.sh sqlite /root/seedlang/.build/seedc
+=> ok (sqlite manifest-signature)
+
+bash tests/manifest-signature-e2e.sh postgres /root/seedlang/.build/seedc
+=> ok (postgres manifest-signature)
+
+bash tests/manifest-signature-e2e.sh mysql /root/seedlang/.build/seedc
+=> ok (mysql manifest-signature)
+
+Windows:
+pwsh -File tests/manifest-signature-e2e.ps1
+=> ok
+```
+
+O provider assina o corpo do manifesto (HMAC de 64 hex ou Ed25519 de 128 hex)
+quando tem chave. O consumer verifica no `sync-config`; chave errada falha com
+`MANIFEST_SIGNATURE_INVALID`, manifesto ausente com `require_manifest_signature`
+falha com `MANIFEST_SIGNATURE_REQUIRED` e falta de chave no consumer falha com
+`MANIFEST_SIGNATURE_UNAVAILABLE`.
 
 ### Escrita central-first em dataset genérico
 

@@ -30,5 +30,7 @@ Primeira versão executável do DBMesh.
 - escrita central-first para datasets genéricos (`<dataset>.create/update/delete`),
   com idempotência, `expected_version` e CDC;
 - grants offline e ingestão de outbox para datasets genéricos;
+- manifesto assinado com HMAC-SHA256 ou Ed25519 e verificação no consumer,
+  com `require_manifest_signature` para exigir assinatura;
 - `SCOPE_V0_1.md` com o escopo explícito da versão;
 - E2E Linux, Windows e macOS arm64 para as funcionalidades acima.

@@ -112,6 +112,7 @@ struct SourceConfig {
   page_max_bytes: int;
   response_max_bytes: int;
   require_event_signature: bool;
+  require_manifest_signature: bool;
   outbox_max_attempts: int;
   outbox_batch_limit: int;
   outbox_lease_ms: int;
@@ -158,6 +159,7 @@ fn dbmesh_config_default() -> SourceConfig {
                         page_max_bytes: 33554432,
                         response_max_bytes: 33554432,
                         require_event_signature: false,
+                        require_manifest_signature: false,
                         outbox_max_attempts: 5,
                         outbox_batch_limit: 100,
                         outbox_lease_ms: 30000,
@@ -203,6 +205,9 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "response_max_bytes" { cfg.response_max_bytes = int(value); }
   else if key == "require_event_signature" {
     cfg.require_event_signature = value == "1" || value == "true";
+  }
+  else if key == "require_manifest_signature" {
+    cfg.require_manifest_signature = value == "1" || value == "true";
   }
   else if key == "outbox_max_attempts" { cfg.outbox_max_attempts = int(value); }
   else if key == "outbox_batch_limit" { cfg.outbox_batch_limit = int(value); }
@@ -3368,6 +3373,13 @@ fn dbmesh_handle(ref socket: file, cfg: SourceConfig, wdb: int,
     manifest = manifest + ",\"sync\":{\"snapshot\":true,\"feed\":";
     manifest = manifest + dbmesh_json_quote(feed);
     manifest = manifest + ",\"retention_seconds\":3600,\"page_size\":100}}]}";
+    if dbmesh_signer_available(cfg) {
+      let signature = dbmesh_sign_text(cfg, manifest);
+      if signature != "" {
+        manifest = manifest[0..len(manifest) - 1] + ",\"signature\":" +
+                   dbmesh_json_quote(signature) + "}";
+      }
+    }
     response = dbmesh_json_response(200, "OK", manifest);
   } else if request.method == "GET" && dataset_route == "schema" {
     if !dbmesh_authorized(request.headers, token) {
@@ -5214,6 +5226,40 @@ fn dbmesh_manifest_feed(text: string) -> string {
   return json_string(ref doc, feed);
 }
 
+fn dbmesh_manifest_signature(body: string) -> string {
+  let marker = ",\"signature\":\"";
+  let at = text_find(body, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let end = text_find(body[start..len(body)], "\"");
+  if end < 0 { return ""; }
+  return body[start..start + end];
+}
+
+fn dbmesh_manifest_unsigned(body: string) -> string {
+  let marker = ",\"signature\":\"";
+  let at = text_find(body, marker);
+  if at < 0 { return body; }
+  return body[0..at] + "}";
+}
+
+fn dbmesh_manifest_verify(cfg: SourceConfig, body: string) -> string {
+  let signature = dbmesh_manifest_signature(body);
+  if !dbmesh_verifier_available(cfg) {
+    if cfg.require_manifest_signature { return "MANIFEST_SIGNATURE_UNAVAILABLE"; }
+    return "";
+  }
+  if signature == "" {
+    if cfg.require_manifest_signature { return "MANIFEST_SIGNATURE_REQUIRED"; }
+    return "";
+  }
+  let unsigned = dbmesh_manifest_unsigned(body);
+  if !dbmesh_verify_text(cfg, unsigned, signature) {
+    return "MANIFEST_SIGNATURE_INVALID";
+  }
+  return "";
+}
+
 fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
   if !dbmesh_sink_setup(cfg) {
     print("dbmesh: cannot open sink");
@@ -5223,6 +5269,11 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
                                  cfg.response_max_bytes);
   if !dbmesh_response_success(manifest) {
     print("dbmesh: manifest failed: " + manifest.error + " " + manifest.body);
+    return false;
+  }
+  let signature_error = dbmesh_manifest_verify(cfg, manifest.body);
+  if signature_error != "" {
+    print("dbmesh: manifest signature rejected: " + signature_error);
     return false;
   }
   let feed = dbmesh_manifest_feed(manifest.body);

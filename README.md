@@ -22,11 +22,12 @@ datasets publicados com schema e operações declaradas.
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transporte | HTTP/1.1, snapshot chunked >10 MiB, HTTPS/mTLS no terminador |
 | Autenticação | Bearer token / `X-DBMesh-Key` |
-| Leitura | manifesto, schema, snapshot paginado, change feed CDC, query read-only |
+| Leitura | manifesto assinado, schema, snapshot paginado, change feed CDC, query read-only |
 | CDC | change log + triggers por tabela publicada nos quatro sources |
 | Datasets | `items` e datasets genéricos com escrita central-first e CDC (`catalog`, ...) |
 | Escrita | `POST /v1/operations` central-first, idempotente, `expected_version` |
 | Offline | grants HMAC-SHA256 ou Ed25519, allowlist, validade, `max_events` |
+| Manifesto | assinatura HMAC-SHA256/Ed25519 e verificação no consumer |
 | Outbox | lease, retry com backoff, dead-letter, assinatura por evento |
 | Registry | crawl de manifestos, busca, `trust`/`rank`, `min_trust` |
 | Federation | query entre providers, pushdown por alias, inner/left join, `count`/`sum`, `group_by` |
@@ -185,6 +186,9 @@ bash tests/generic-cdc-e2e.sh mysql /caminho/seedc
 bash tests/generic-write-e2e.sh sqlite /caminho/seedc
 bash tests/generic-write-e2e.sh postgres /caminho/seedc
 bash tests/generic-write-e2e.sh mysql /caminho/seedc
+bash tests/manifest-signature-e2e.sh sqlite /caminho/seedc
+bash tests/manifest-signature-e2e.sh postgres /caminho/seedc
+bash tests/manifest-signature-e2e.sh mysql /caminho/seedc
 bash tests/mariadb-e2e.sh /caminho/seedc
 bash tests/outbox-lease-e2e.sh sqlite /caminho/seedc
 bash tests/registry-e2e.sh /caminho/seedc
@@ -206,6 +210,7 @@ pwsh -File tests/e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\caminho\seedc.exe
+pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\caminho\seedc.exe
 ```
 
@@ -224,6 +229,9 @@ tabelas; veja [INSTALL.md](INSTALL.md).
   binário principal.
 - Escrita offline exige `grant` assinado e assinatura por evento quando
   `require_event_signature=1`.
+- O provider assina o manifesto quando tem chave configurada; o consumer
+  verifica se também tiver chave e pode exigir assinatura com
+  `require_manifest_signature=1`.
 - Cursors antigos (baseados em `version`) são migrados com um novo snapshot
   quando ficam à frente da sequência do change log.
 - Federation é read-only e não faz sharding/rebalanceamento.
