@@ -9,7 +9,7 @@ SINK="$T/sink.db"
 OUT="$T/provider.out"
 ERR="$T/provider.err"
 CONF="$T/provider.conf"
-PORT=18603
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 PID=""
 cleanup() {
   if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
