@@ -56,6 +56,10 @@
 - `local-write` applying the local record and outbox enqueue in one SQLite
   transaction, with duplicate replay, event-id conflict and rollback failure
   semantics;
+- offline grant value limits (`max_value`, `max_total_value`), enforced against
+  the event payload value with `GRANT_VALUE_REQUIRED`,
+  `GRANT_VALUE_EXCEEDED` and `GRANT_TOTAL_VALUE_EXCEEDED`, plus provider-level
+  caps;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -201,7 +205,10 @@
   triggering and clearing, plus the structured alert log line;
 - `tests/local-write-e2e.sh` and `.ps1` — atomic commit, duplicate replay,
   event-id conflict, invalid payload, forced outbox failure rolling back the
-  record, update/delete and replay after flush.
+  record, update/delete and replay after flush;
+- `tests/grant-value-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-event
+  limit, cumulative limit, missing/invalid value, provider caps, accepted
+  values, tampered limit and `used_value` accounting.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -232,6 +239,7 @@ pwsh -File tests/structured-logs-e2e.ps1    => ok
 pwsh -File tests/offline-status-e2e.ps1     => ok
 pwsh -File tests/alerts-e2e.ps1             => ok
 pwsh -File tests/local-write-e2e.ps1        => ok
+pwsh -File tests/grant-value-e2e.ps1        => ok
 ```
 
 ### Linux
@@ -260,6 +268,21 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Grant value limits
+
+```text
+bash tests/grant-value-e2e.sh sqlite   => ok (sqlite grant-value)
+bash tests/grant-value-e2e.sh postgres => ok (postgres grant-value)
+bash tests/grant-value-e2e.sh mysql    => ok (mysql grant-value)
+pwsh -File tests/grant-value-e2e.ps1   => ok
+```
+
+Grants carry `max_value` and `max_total_value` in cents internally. Ingestion
+parses the payload `price`/`value`, rejects missing or invalid values when a
+limit is set, enforces the per-event cap and accumulates `used_value` for the
+cumulative cap. Provider-level caps clamp issued grants, and tampering with a
+limit invalidates the grant signature.
 
 ### Atomic local write
 
@@ -428,7 +451,7 @@ bash tests/mariadb-e2e.sh
 
 - domain handlers beyond `item.*`/`<dataset>.*`;
 - read-only SQL over published views (FR-11/FR-13);
-- grant value limits (FR-31) and contingency audit (FR-32);
+- contingency audit (FR-32);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.

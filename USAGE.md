@@ -26,6 +26,8 @@ registry and daemon.
 | `grant_private_key` | empty | Ed25519 private key (32 bytes hex) |
 | `grant_max_events` | `100` | events per grant cap |
 | `grant_ttl_seconds` | `86400` | grant validity |
+| `grant_max_value` | `0` | provider cap for a grant's per-event value (decimal) |
+| `grant_max_total_value` | `0` | provider cap for a grant's cumulative value (decimal) |
 | `page_max_bytes` | `33554432` | chunked snapshot page limit |
 | `response_max_bytes` | `33554432` | consumer response limit |
 | `require_event_signature` | `false` | require signatures on online batches too |
@@ -426,6 +428,26 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
        "allowed_operations":["item.create"],"max_events":10}' \
   http://127.0.0.1:18585/v1/offline-grants
 ```
+
+Value limits can be set per grant (decimal strings, in the dataset's currency):
+
+```json
+{"grant_id":"og-1","device_id":"pos-42",
+ "allowed_operations":["item.create"],"max_events":10,
+ "max_value":"100.00","max_total_value":"150.00"}
+```
+
+The provider stores the limits in cents and enforces them against the event
+payload's `price` (or `value`) field:
+
+- `GRANT_VALUE_REQUIRED` – a limit is set and the event has no parseable value;
+- `GRANT_VALUE_EXCEEDED` – the event value is above `max_value`;
+- `GRANT_TOTAL_VALUE_EXCEEDED` – accepted values plus this event exceed
+  `max_total_value`.
+
+The provider-level `grant_max_value`/`grant_max_total_value` cap every issued
+grant, including grants that omit the fields. A tampered limit changes the
+grant signature and fails with `GRANT_SIGNATURE_INVALID`.
 
 An offline batch sends `"offline": true`, the full token in `"grant"` and one
 signature per event:

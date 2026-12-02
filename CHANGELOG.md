@@ -57,4 +57,6 @@ First executable DBMesh release.
   expiry, exposed in `/v1/metrics` and `status` with structured alert logs;
 - `local-write` applying the local record and the outbox enqueue in one SQLite
   transaction, with duplicate replay, conflict detection and rollback;
+- per-event (`max_value`) and cumulative (`max_total_value`) offline grant
+  value limits, enforced against event payload values with provider-level caps;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

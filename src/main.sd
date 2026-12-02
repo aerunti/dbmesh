@@ -79,6 +79,8 @@ struct GrantInput {
   allowed: string;
   allowed_json: string;
   max_events: int;
+  max_value: int;
+  max_total_value: int;
   valid_from_ms: int;
   valid_until_ms: int;
   signature: string;
@@ -115,6 +117,8 @@ struct SourceConfig {
   sync_max_cycles: int;
   grant_max_events: int;
   grant_ttl_seconds: int;
+  grant_max_value_cents: int;
+  grant_max_total_value_cents: int;
   page_max_bytes: int;
   response_max_bytes: int;
   require_event_signature: bool;
@@ -177,6 +181,8 @@ fn dbmesh_config_default() -> SourceConfig {
                         grant_public_key: "", grant_private_key: "",
                         sync_interval_ms: 5000, sync_max_cycles: 0,
                         grant_max_events: 100, grant_ttl_seconds: 86400,
+                        grant_max_value_cents: 0,
+                        grant_max_total_value_cents: 0,
                         page_max_bytes: 33554432,
                         response_max_bytes: 33554432,
                         require_event_signature: false,
@@ -231,6 +237,14 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
   else if key == "sync_max_cycles" { cfg.sync_max_cycles = int(value); }
   else if key == "grant_max_events" { cfg.grant_max_events = int(value); }
   else if key == "grant_ttl_seconds" { cfg.grant_ttl_seconds = int(value); }
+  else if key == "grant_max_value" {
+    let cents = dbmesh_money_cents_text(value);
+    if cents > 0 { cfg.grant_max_value_cents = cents; }
+  }
+  else if key == "grant_max_total_value" {
+    let cents = dbmesh_money_cents_text(value);
+    if cents > 0 { cfg.grant_max_total_value_cents = cents; }
+  }
   else if key == "page_max_bytes" { cfg.page_max_bytes = int(value); }
   else if key == "response_max_bytes" { cfg.response_max_bytes = int(value); }
   else if key == "require_event_signature" {
@@ -1508,8 +1522,15 @@ fn dbmesh_init_meta(db: int) -> bool {
       "create table if not exists dbmesh_operations (operation_id text primary key, op_type text, request_hash text, status text, result text, created_at text)");
   if !db_result_ok(ref ops) { return false; }
   let grants = sqlite_exec(db,
-      "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events integer, used_events integer, valid_from_ms integer, valid_until_ms integer, signature text)");
-  return db_result_ok(ref grants);
+      "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events integer, used_events integer, max_value integer default 0, max_total_value integer default 0, used_value integer default 0, valid_from_ms integer, valid_until_ms integer, signature text)");
+  if !db_result_ok(ref grants) { return false; }
+  let a1 = sqlite_exec(db,
+      "alter table dbmesh_grants add column max_value integer default 0");
+  let a2 = sqlite_exec(db,
+      "alter table dbmesh_grants add column max_total_value integer default 0");
+  let a3 = sqlite_exec(db,
+      "alter table dbmesh_grants add column used_value integer default 0");
+  return true;
 }
 
 fn dbmesh_init_writer(db: int) -> bool {
@@ -2542,12 +2563,78 @@ fn dbmesh_operation_mysql(cfg: SourceConfig, body: string) -> string {
 }
 
 // ---------------------------------------------------------- offline grants
+fn dbmesh_money_cents_text(text: string) -> int {
+  if text == "" { return -1; }
+  let cents = 0;
+  let i = 0;
+  let dot = false;
+  let fraction = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c >= 48 && c <= 57 {
+      cents = cents * 10 + (c - 48);
+      if dot { fraction = fraction + 1; }
+    } else if c == 46 && !dot {
+      dot = true;
+    } else {
+      return -1;
+    }
+    if fraction > 2 { return -1; }
+    i = i + 1;
+  }
+  if dot {
+    if fraction == 0 { cents = cents * 100; }
+    else if fraction == 1 { cents = cents * 10; }
+  } else {
+    cents = cents * 100;
+  }
+  return cents;
+}
+
+fn dbmesh_json_money_cents(ref doc: JsonDoc, idx: int) -> int {
+  let kind = json_kind(ref doc, idx);
+  if kind == 4 { return dbmesh_money_cents_text(json_string(ref doc, idx)); }
+  if kind == 3 {
+    return dbmesh_money_cents_text(json_number_text(ref doc, idx));
+  }
+  return -1;
+}
+
+fn dbmesh_cents_text(cents: int) -> string {
+  let whole = cents / 100;
+  let frac = cents - whole * 100;
+  let pad = "";
+  if frac < 10 { pad = "0"; }
+  return str(whole) + "." + pad + str(frac);
+}
+
 fn dbmesh_grant_canonical(grant_id: string, device_id: string,
                           allowed: string, max_events: int,
+                          max_value: int, max_total_value: int,
                           valid_from_ms: int, valid_until_ms: int) -> string {
   return grant_id + "|" + device_id + "|" + allowed + "|" +
-         str(max_events) + "|" + str(valid_from_ms) + "|" +
+         str(max_events) + "|" + str(max_value) + "|" +
+         str(max_total_value) + "|" + str(valid_from_ms) + "|" +
          str(valid_until_ms);
+}
+
+fn dbmesh_event_value_cents(payload: string) -> int {
+  if len(payload) < 2 { return -1; }
+  if byte_at(payload, 0) != 123 { return -1; }
+  if byte_at(payload, len(payload) - 1) != 125 { return -1; }
+  if text_find(payload, "\"price\"") < 0 &&
+     text_find(payload, "\"value\"") < 0 { return -1; }
+  let doc = json_new();
+  json_parse_into(ref doc, payload);
+  let idx = json_object_get(ref doc, 0, "price");
+  if idx < 0 { idx = json_object_get(ref doc, 0, "value"); }
+  if idx < 0 { return -1; }
+  let kind = json_kind(ref doc, idx);
+  let text = "";
+  if kind == 4 { text = json_string(ref doc, idx); }
+  else if kind == 3 { text = json_number_text(ref doc, idx); }
+  else { return -1; }
+  return dbmesh_money_cents_text(text);
 }
 
 fn dbmesh_event_canonical(event_id: string, idempotency_key: string,
@@ -2661,7 +2748,8 @@ fn dbmesh_grant_parse(cfg: SourceConfig,
   if !dbmesh_signer_available(cfg) {
     return GrantInput { ok: false, error: "GRANT_UNAVAILABLE",
         grant_id: "", device_id: "", allowed: "", allowed_json: "",
-        max_events: 0, valid_from_ms: 0, valid_until_ms: 0, signature: "" };
+        max_events: 0, max_value: 0, max_total_value: 0,
+        valid_from_ms: 0, valid_until_ms: 0, signature: "" };
   }
   let doc = json_new();
   json_parse_into(ref doc, body);
@@ -2672,17 +2760,50 @@ fn dbmesh_grant_parse(cfg: SourceConfig,
   if id_idx < 0 || device_idx < 0 || allowed_idx < 0 || max_idx < 0 {
     return GrantInput { ok: false, error: "BAD_REQUEST", grant_id: "",
         device_id: "", allowed: "", allowed_json: "", max_events: 0,
-        valid_from_ms: 0, valid_until_ms: 0, signature: "" };
+        max_value: 0, max_total_value: 0, valid_from_ms: 0,
+        valid_until_ms: 0, signature: "" };
   }
   if json_kind(ref doc, allowed_idx) != 5 {
     return GrantInput { ok: false, error: "BAD_REQUEST", grant_id: "",
         device_id: "", allowed: "", allowed_json: "", max_events: 0,
-        valid_from_ms: 0, valid_until_ms: 0, signature: "" };
+        max_value: 0, max_total_value: 0, valid_from_ms: 0,
+        valid_until_ms: 0, signature: "" };
   }
   let max_events = json_int(ref doc, max_idx);
   if max_events < 1 { max_events = 1; }
   if cfg.grant_max_events > 0 && max_events > cfg.grant_max_events {
     max_events = cfg.grant_max_events;
+  }
+  let max_value = 0;
+  let max_value_idx = json_object_get(ref doc, 0, "max_value");
+  if max_value_idx >= 0 {
+    max_value = dbmesh_json_money_cents(ref doc, max_value_idx);
+    if max_value < 0 {
+      return GrantInput { ok: false, error: "BAD_REQUEST", grant_id: "",
+          device_id: "", allowed: "", allowed_json: "", max_events: 0,
+          max_value: 0, max_total_value: 0, valid_from_ms: 0,
+          valid_until_ms: 0, signature: "" };
+    }
+  }
+  let max_total_value = 0;
+  let total_idx = json_object_get(ref doc, 0, "max_total_value");
+  if total_idx >= 0 {
+    max_total_value = dbmesh_json_money_cents(ref doc, total_idx);
+    if max_total_value < 0 {
+      return GrantInput { ok: false, error: "BAD_REQUEST", grant_id: "",
+          device_id: "", allowed: "", allowed_json: "", max_events: 0,
+          max_value: 0, max_total_value: 0, valid_from_ms: 0,
+          valid_until_ms: 0, signature: "" };
+    }
+  }
+  if cfg.grant_max_value_cents > 0 &&
+     (max_value == 0 || max_value > cfg.grant_max_value_cents) {
+    max_value = cfg.grant_max_value_cents;
+  }
+  if cfg.grant_max_total_value_cents > 0 &&
+     (max_total_value == 0 ||
+      max_total_value > cfg.grant_max_total_value_cents) {
+    max_total_value = cfg.grant_max_total_value_cents;
   }
   let allowed = "";
   let allowed_json = "[";
@@ -2700,7 +2821,8 @@ fn dbmesh_grant_parse(cfg: SourceConfig,
   if n == 0 {
     return GrantInput { ok: false, error: "BAD_REQUEST", grant_id: "",
         device_id: "", allowed: "", allowed_json: "", max_events: 0,
-        valid_from_ms: 0, valid_until_ms: 0, signature: "" };
+        max_value: 0, max_total_value: 0, valid_from_ms: 0,
+        valid_until_ms: 0, signature: "" };
   }
   let ttl = cfg.grant_ttl_seconds;
   if ttl < 1 { ttl = 60; }
@@ -2709,12 +2831,14 @@ fn dbmesh_grant_parse(cfg: SourceConfig,
   let grant_id = json_string(ref doc, id_idx);
   let device_id = json_string(ref doc, device_idx);
   let canonical = dbmesh_grant_canonical(grant_id, device_id, allowed,
-                                         max_events, now, until);
+                                         max_events, max_value,
+                                         max_total_value, now, until);
   let signature = dbmesh_sign_text(cfg, canonical);
   return GrantInput { ok: true, error: "", grant_id: grant_id,
       device_id: device_id, allowed: allowed, allowed_json: allowed_json,
-      max_events: max_events, valid_from_ms: now, valid_until_ms: until,
-      signature: signature };
+      max_events: max_events, max_value: max_value,
+      max_total_value: max_total_value, valid_from_ms: now,
+      valid_until_ms: until, signature: signature };
 }
 
 fn dbmesh_grant_response(input: GrantInput) -> string {
@@ -2723,6 +2847,9 @@ fn dbmesh_grant_response(input: GrantInput) -> string {
       ",\"device_id\":" + dbmesh_json_quote(input.device_id) +
       ",\"allowed_operations\":" + input.allowed_json +
       ",\"max_events\":" + str(input.max_events) +
+      ",\"max_value\":" + dbmesh_json_quote(dbmesh_cents_text(input.max_value)) +
+      ",\"max_total_value\":" +
+      dbmesh_json_quote(dbmesh_cents_text(input.max_total_value)) +
       ",\"valid_from_ms\":" + str(input.valid_from_ms) +
       ",\"valid_until_ms\":" + str(input.valid_until_ms) +
       ",\"signature\":" + dbmesh_json_quote(input.signature) + "}");
@@ -2734,6 +2861,9 @@ fn dbmesh_grant_params(input: GrantInput) -> List[DbValue] {
   push(ref params, db_text(input.device_id));
   push(ref params, db_text(input.allowed));
   push(ref params, db_int(input.max_events));
+  push(ref params, db_int(0));
+  push(ref params, db_int(input.max_value));
+  push(ref params, db_int(input.max_total_value));
   push(ref params, db_int(0));
   push(ref params, db_int(input.valid_from_ms));
   push(ref params, db_int(input.valid_until_ms));
@@ -2751,7 +2881,7 @@ fn dbmesh_issue_grant(wdb: int, cfg: SourceConfig, body: string) -> string {
   }
   let params = dbmesh_grant_params(input);
   let stored = sqlite_run(wdb,
-      "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, signature) values (?, ?, ?, ?, ?, ?, ?, ?) on conflict(grant_id) do update set device_id = excluded.device_id, allowed_ops = excluded.allowed_ops, max_events = excluded.max_events, used_events = 0, valid_from_ms = excluded.valid_from_ms, valid_until_ms = excluded.valid_until_ms, signature = excluded.signature",
+      "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, max_value, max_total_value, used_value, valid_from_ms, valid_until_ms, signature) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict(grant_id) do update set device_id = excluded.device_id, allowed_ops = excluded.allowed_ops, max_events = excluded.max_events, used_events = 0, max_value = excluded.max_value, max_total_value = excluded.max_total_value, used_value = 0, valid_from_ms = excluded.valid_from_ms, valid_until_ms = excluded.valid_until_ms, signature = excluded.signature",
       params);
   if !db_result_ok(ref stored) {
     return dbmesh_db_error_response("sqlite grant: ", stored);
@@ -2776,7 +2906,7 @@ fn dbmesh_issue_grant_pg(cfg: SourceConfig, body: string) -> string {
     }
     Result.Ok(socket) => {
       let stored = pg_run(ref socket,
-          "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, signature) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict(grant_id) do update set device_id = excluded.device_id, allowed_ops = excluded.allowed_ops, max_events = excluded.max_events, used_events = 0, valid_from_ms = excluded.valid_from_ms, valid_until_ms = excluded.valid_until_ms, signature = excluded.signature",
+          "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, max_value, max_total_value, used_value, valid_from_ms, valid_until_ms, signature) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict(grant_id) do update set device_id = excluded.device_id, allowed_ops = excluded.allowed_ops, max_events = excluded.max_events, used_events = 0, max_value = excluded.max_value, max_total_value = excluded.max_total_value, used_value = 0, valid_from_ms = excluded.valid_from_ms, valid_until_ms = excluded.valid_until_ms, signature = excluded.signature",
           params);
       pg_close(socket);
       if !db_result_ok(ref stored) {
@@ -2804,7 +2934,7 @@ fn dbmesh_issue_grant_mysql(cfg: SourceConfig, body: string) -> string {
     }
     Result.Ok(socket) => {
       let stored = mysql_run(ref socket,
-          "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, signature) values (?, ?, ?, ?, ?, ?, ?, ?) on duplicate key update device_id = values(device_id), allowed_ops = values(allowed_ops), max_events = values(max_events), used_events = 0, valid_from_ms = values(valid_from_ms), valid_until_ms = values(valid_until_ms), signature = values(signature)",
+          "insert into dbmesh_grants (grant_id, device_id, allowed_ops, max_events, used_events, max_value, max_total_value, used_value, valid_from_ms, valid_until_ms, signature) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on duplicate key update device_id = values(device_id), allowed_ops = values(allowed_ops), max_events = values(max_events), used_events = 0, max_value = values(max_value), max_total_value = values(max_total_value), used_value = 0, valid_from_ms = values(valid_from_ms), valid_until_ms = values(valid_until_ms), signature = values(signature)",
           params);
       mysql_close(socket);
       if !db_result_ok(ref stored) {
@@ -2851,18 +2981,33 @@ fn dbmesh_grant_token(cfg: SourceConfig, idx: int,
   let max_events = json_int(ref doc, max_idx);
   let from_ms = json_int(ref doc, from_idx);
   let until_ms = json_int(ref doc, until_idx);
+  let max_value = 0;
+  let max_value_idx = json_object_get(ref doc, idx, "max_value");
+  if max_value_idx >= 0 {
+    max_value = dbmesh_json_money_cents(ref doc, max_value_idx);
+    if max_value < 0 { return Result.Err("GRANT_MALFORMED"); }
+  }
+  let max_total_value = 0;
+  let total_idx = json_object_get(ref doc, idx, "max_total_value");
+  if total_idx >= 0 {
+    max_total_value = dbmesh_json_money_cents(ref doc, total_idx);
+    if max_total_value < 0 { return Result.Err("GRANT_MALFORMED"); }
+  }
   let canonical = dbmesh_grant_canonical(grant_id, device_id, allowed,
-                                         max_events, from_ms, until_ms);
+                                         max_events, max_value,
+                                         max_total_value, from_ms, until_ms);
   if !dbmesh_verify_text(cfg, canonical, json_string(ref doc, sig_idx)) {
     return Result.Err("GRANT_SIGNATURE_INVALID");
   }
   return Result.Ok(grant_id);
 }
 
-fn dbmesh_grant_verify(db: int, grant_id: string, event_type: string) -> string {  let params = List[DbValue]();
+fn dbmesh_grant_verify(db: int, grant_id: string, event_type: string,
+                       value_cents: int) -> string {
+  let params = List[DbValue]();
   push(ref params, db_text(grant_id));
   let result = sqlite_run(db,
-      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms from dbmesh_grants where grant_id = ?",
+      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, max_value, max_total_value, used_value from dbmesh_grants where grant_id = ?",
       params);
   if !db_result_ok(ref result) { return "GRANT_LOOKUP_FAILED"; }
   if db_result_row_count(ref result) == 0 { return "OFFLINE_NOT_AUTHORIZED"; }
@@ -2875,6 +3020,19 @@ fn dbmesh_grant_verify(db: int, grant_id: string, event_type: string) -> string 
   if now < from_ms { return "GRANT_NOT_YET_VALID"; }
   if now > until_ms { return "GRANT_EXPIRED"; }
   if used >= max_events { return "OFFLINE_LIMIT_EXCEEDED"; }
+  let max_value = db_as_int(db_result_value(ref result, 0, 5));
+  let max_total = db_as_int(db_result_value(ref result, 0, 6));
+  let used_value = db_as_int(db_result_value(ref result, 0, 7));
+  if max_value > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if value_cents > max_value { return "GRANT_VALUE_EXCEEDED"; }
+  }
+  if max_total > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if used_value + value_cents > max_total {
+      return "GRANT_TOTAL_VALUE_EXCEEDED";
+    }
+  }
   let ops = text_split_all(allowed, ",");
   let i = 0;
   while i < len(ops) {
@@ -2884,11 +3042,14 @@ fn dbmesh_grant_verify(db: int, grant_id: string, event_type: string) -> string 
   return "OFFLINE_NOT_AUTHORIZED";
 }
 
-fn dbmesh_grant_consume(db: int, grant_id: string) {
+fn dbmesh_grant_consume(db: int, grant_id: string, value_cents: int) {
+  let value = value_cents;
+  if value < 0 { value = 0; }
   let params = List[DbValue]();
+  push(ref params, db_int(value));
   push(ref params, db_text(grant_id));
   let result = sqlite_run(db,
-      "update dbmesh_grants set used_events = used_events + 1 where grant_id = ?",
+      "update dbmesh_grants set used_events = used_events + 1, used_value = used_value + ? where grant_id = ?",
       params);
   if !db_result_ok(ref result) {
     print("dbmesh: grant usage update failed: " + db_result_error(ref result));
@@ -2961,11 +3122,11 @@ fn dbmesh_outbox_parse(cfg: SourceConfig, body: string) -> OutboxInput {
 }
 
 fn dbmesh_grant_verify_pg(ref socket: file, grant_id: string,
-                          event_type: string) -> string {
+                          event_type: string, value_cents: int) -> string {
   let params = List[DbValue]();
   push(ref params, db_text(grant_id));
   let result = pg_run(ref socket,
-      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms from dbmesh_grants where grant_id = $1",
+      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, max_value, max_total_value, used_value from dbmesh_grants where grant_id = $1",
       params);
   if !db_result_ok(ref result) { return "GRANT_LOOKUP_FAILED"; }
   if db_result_row_count(ref result) == 0 { return "OFFLINE_NOT_AUTHORIZED"; }
@@ -2978,6 +3139,19 @@ fn dbmesh_grant_verify_pg(ref socket: file, grant_id: string,
   if now < from_ms { return "GRANT_NOT_YET_VALID"; }
   if now > until_ms { return "GRANT_EXPIRED"; }
   if used >= max_events { return "OFFLINE_LIMIT_EXCEEDED"; }
+  let max_value = db_as_int(db_result_value(ref result, 0, 5));
+  let max_total = db_as_int(db_result_value(ref result, 0, 6));
+  let used_value = db_as_int(db_result_value(ref result, 0, 7));
+  if max_value > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if value_cents > max_value { return "GRANT_VALUE_EXCEEDED"; }
+  }
+  if max_total > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if used_value + value_cents > max_total {
+      return "GRANT_TOTAL_VALUE_EXCEEDED";
+    }
+  }
   let ops = text_split_all(allowed, ",");
   let i = 0;
   while i < len(ops) {
@@ -2987,20 +3161,24 @@ fn dbmesh_grant_verify_pg(ref socket: file, grant_id: string,
   return "OFFLINE_NOT_AUTHORIZED";
 }
 
-fn dbmesh_grant_consume_pg(ref socket: file, grant_id: string) {
+fn dbmesh_grant_consume_pg(ref socket: file, grant_id: string,
+                           value_cents: int) {
+  let value = value_cents;
+  if value < 0 { value = 0; }
   let params = List[DbValue]();
+  push(ref params, db_int(value));
   push(ref params, db_text(grant_id));
   let ignored = pg_run(ref socket,
-      "update dbmesh_grants set used_events = used_events + 1 where grant_id = $1",
+      "update dbmesh_grants set used_events = used_events + 1, used_value = used_value + $1 where grant_id = $2",
       params);
 }
 
 fn dbmesh_grant_verify_mysql(ref socket: file, grant_id: string,
-                             event_type: string) -> string {
+                             event_type: string, value_cents: int) -> string {
   let params = List[DbValue]();
   push(ref params, db_text(grant_id));
   let result = mysql_run(ref socket,
-      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms from dbmesh_grants where grant_id = ?",
+      "select allowed_ops, max_events, used_events, valid_from_ms, valid_until_ms, max_value, max_total_value, used_value from dbmesh_grants where grant_id = ?",
       params);
   if !db_result_ok(ref result) { return "GRANT_LOOKUP_FAILED"; }
   if db_result_row_count(ref result) == 0 { return "OFFLINE_NOT_AUTHORIZED"; }
@@ -3013,6 +3191,19 @@ fn dbmesh_grant_verify_mysql(ref socket: file, grant_id: string,
   if now < from_ms { return "GRANT_NOT_YET_VALID"; }
   if now > until_ms { return "GRANT_EXPIRED"; }
   if used >= max_events { return "OFFLINE_LIMIT_EXCEEDED"; }
+  let max_value = db_as_int(db_result_value(ref result, 0, 5));
+  let max_total = db_as_int(db_result_value(ref result, 0, 6));
+  let used_value = db_as_int(db_result_value(ref result, 0, 7));
+  if max_value > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if value_cents > max_value { return "GRANT_VALUE_EXCEEDED"; }
+  }
+  if max_total > 0 {
+    if value_cents < 0 { return "GRANT_VALUE_REQUIRED"; }
+    if used_value + value_cents > max_total {
+      return "GRANT_TOTAL_VALUE_EXCEEDED";
+    }
+  }
   let ops = text_split_all(allowed, ",");
   let i = 0;
   while i < len(ops) {
@@ -3022,11 +3213,15 @@ fn dbmesh_grant_verify_mysql(ref socket: file, grant_id: string,
   return "OFFLINE_NOT_AUTHORIZED";
 }
 
-fn dbmesh_grant_consume_mysql(ref socket: file, grant_id: string) {
+fn dbmesh_grant_consume_mysql(ref socket: file, grant_id: string,
+                              value_cents: int) {
+  let value = value_cents;
+  if value < 0 { value = 0; }
   let params = List[DbValue]();
+  push(ref params, db_int(value));
   push(ref params, db_text(grant_id));
   let ignored = mysql_run(ref socket,
-      "update dbmesh_grants set used_events = used_events + 1 where grant_id = ?",
+      "update dbmesh_grants set used_events = used_events + 1, used_value = used_value + ? where grant_id = ?",
       params);
 }
 
@@ -3066,10 +3261,11 @@ fn dbmesh_ingest_outbox_pg(cfg: SourceConfig, body: string) -> string {
         let event_payload = get(ref input.payloads, i);
         let event_type = get(ref input.event_types, i);
         let event_signature = get(ref input.signatures, i);
+        let event_value = dbmesh_event_value_cents(event_payload);
         let grant_error = "";
         if input.offline {
           grant_error = dbmesh_grant_verify_pg(ref socket, input.grant_id,
-                                               event_type);
+                                               event_type, event_value);
         }
         let signature_error = dbmesh_event_signature_error(cfg, event_id,
             event_idem, event_type, event_payload, event_signature,
@@ -3110,7 +3306,8 @@ fn dbmesh_ingest_outbox_pg(cfg: SourceConfig, body: string) -> string {
               return dbmesh_db_error_response("postgres: ", stored);
             }
             if input.offline {
-              dbmesh_grant_consume_pg(ref socket, input.grant_id);
+              dbmesh_grant_consume_pg(ref socket, input.grant_id,
+                                      event_value);
             }
             out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                   ",\"status\":\"applied\"}";
@@ -3166,10 +3363,11 @@ fn dbmesh_ingest_outbox_mysql(cfg: SourceConfig, body: string) -> string {
         let event_payload = get(ref input.payloads, i);
         let event_type = get(ref input.event_types, i);
         let event_signature = get(ref input.signatures, i);
+        let event_value = dbmesh_event_value_cents(event_payload);
         let grant_error = "";
         if input.offline {
           grant_error = dbmesh_grant_verify_mysql(ref socket, input.grant_id,
-                                                  event_type);
+                                                  event_type, event_value);
         }
         let signature_error = dbmesh_event_signature_error(cfg, event_id,
             event_idem, event_type, event_payload, event_signature,
@@ -3210,7 +3408,8 @@ fn dbmesh_ingest_outbox_mysql(cfg: SourceConfig, body: string) -> string {
               return dbmesh_db_error_response("mysql: ", stored);
             }
             if input.offline {
-              dbmesh_grant_consume_mysql(ref socket, input.grant_id);
+              dbmesh_grant_consume_mysql(ref socket, input.grant_id,
+                                         event_value);
             }
             out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
                   ",\"status\":\"applied\"}";
@@ -3256,13 +3455,19 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           return false;
         }
         let grants = pg_query(ref socket,
-            "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events bigint, used_events bigint, valid_from_ms bigint, valid_until_ms bigint, signature text)");
+            "create table if not exists dbmesh_grants (grant_id text primary key, device_id text, allowed_ops text, max_events bigint, used_events bigint, max_value bigint default 0, max_total_value bigint default 0, used_value bigint default 0, valid_from_ms bigint, valid_until_ms bigint, signature text)");
         if !db_result_ok(ref grants) {
           print("dbmesh: postgres grants schema failed: " +
                 db_result_error(ref grants));
           pg_close(socket);
           return false;
         }
+        let ga1 = pg_query(ref socket,
+            "alter table dbmesh_grants add column if not exists max_value bigint default 0");
+        let ga2 = pg_query(ref socket,
+            "alter table dbmesh_grants add column if not exists max_total_value bigint default 0");
+        let ga3 = pg_query(ref socket,
+            "alter table dbmesh_grants add column if not exists used_value bigint default 0");
         let cdc_table = dbmesh_source_table(cfg);
         if !dbmesh_identifier_ok(cdc_table) {
           print("dbmesh: postgres cdc table name is not a safe identifier");
@@ -3352,13 +3557,19 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
           return false;
         }
         let grants = mysql_query(ref socket,
-            "create table if not exists dbmesh_grants (grant_id varchar(128) primary key, device_id varchar(128), allowed_ops text, max_events bigint, used_events bigint, valid_from_ms bigint, valid_until_ms bigint, signature varchar(64))");
+            "create table if not exists dbmesh_grants (grant_id varchar(128) primary key, device_id varchar(128), allowed_ops text, max_events bigint, used_events bigint, max_value bigint default 0, max_total_value bigint default 0, used_value bigint default 0, valid_from_ms bigint, valid_until_ms bigint, signature varchar(64))");
         if !db_result_ok(ref grants) {
           print("dbmesh: mysql grants schema failed: " +
                 db_result_error(ref grants));
           mysql_close(socket);
           return false;
         }
+        let ga1 = mysql_query(ref socket,
+            "alter table dbmesh_grants add column max_value bigint default 0");
+        let ga2 = mysql_query(ref socket,
+            "alter table dbmesh_grants add column max_total_value bigint default 0");
+        let ga3 = mysql_query(ref socket,
+            "alter table dbmesh_grants add column used_value bigint default 0");
         let cdc_table = dbmesh_source_table(cfg);
         if !dbmesh_identifier_ok(cdc_table) {
           print("dbmesh: mysql cdc table name is not a safe identifier");
@@ -3459,9 +3670,11 @@ fn dbmesh_ingest_outbox(db: int, cfg: SourceConfig, body: string) -> string {
     let event_payload = get(ref input.payloads, i);
     let event_type = get(ref input.event_types, i);
     let event_signature = get(ref input.signatures, i);
+    let event_value = dbmesh_event_value_cents(event_payload);
     let grant_error = "";
     if input.offline {
-      grant_error = dbmesh_grant_verify(db, input.grant_id, event_type);
+      grant_error = dbmesh_grant_verify(db, input.grant_id, event_type,
+                                        event_value);
     }
     let signature_error = dbmesh_event_signature_error(cfg, event_id,
         event_idem, event_type, event_payload, event_signature,
@@ -3488,7 +3701,7 @@ fn dbmesh_ingest_outbox(db: int, cfg: SourceConfig, body: string) -> string {
       } else if result.affected == 0 {
         status = "duplicate";
       } else if input.offline {
-        dbmesh_grant_consume(db, input.grant_id);
+        dbmesh_grant_consume(db, input.grant_id, event_value);
       }
       out = out + "{\"event_id\":" + dbmesh_json_quote(event_id) +
             ",\"status\":" + dbmesh_json_quote(status) + "}";
