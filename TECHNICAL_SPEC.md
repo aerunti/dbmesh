@@ -1430,8 +1430,12 @@ endpoints de providers/datasets e busca por nome; trust/ranking pendente.
 Adapter MariaDB (`kind=mariadb`) implementado sobre o protocolo MySQL, com
 provider e sink testados contra MariaDB 11. Edge placement implementado com `kind=edge`: espelho sincronizado servindo
 snapshot/query read-only, manifesto `role=edge` e escrita recusada.
-CDC nativo implementado com `items_change_log` e triggers em SQLite,
-PostgreSQL e MySQL; o feed segue `seq` e o snapshot usa o mesmo watermark.
+CDC nativo implementado por tabela publicada (`<tabela>_change_log` e triggers
+`<tabela>_cdc_*`) em SQLite, PostgreSQL e MySQL/MariaDB; o feed segue `seq` e o
+snapshot usa o mesmo watermark. Datasets genéricos read-only são configurados
+com `dataset`, `table`, `role`, `access`, `write_mode`, `primary_key` e
+`column`; publicam manifesto, schema, snapshot, query, registry e federation
+com o mesmo feed CDC, e recusam escrita/grants com `501`.
 Daemon contínuo implementado com `sync-daemon CONFIG`, intervalo e limite de ciclos configuráveis. Status do slice: query federation read-only implementada com `POST /v1/query`
 no provider e `POST /v1/registry/query` no registry (whitelist de
 colunas/operadores, merge e limite global). Schema evolution implementado com

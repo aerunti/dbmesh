@@ -1,7 +1,7 @@
-# InstalaÃ§Ã£o
+# Instalação
 
-DBMesh Ã© um binÃ¡rio Seed. A instalaÃ§Ã£o tem trÃªs partes: o compilador, o checkout
-de `seed-libs` e as bibliotecas de cliente dos bancos que vocÃª vai usar.
+DBMesh é um binário Seed. A instalação tem três partes: o compilador, o checkout
+de `seed-libs` e as bibliotecas de cliente dos bancos que você vai usar.
 
 ## 1. Compilador Seed
 
@@ -19,7 +19,7 @@ cd seed-lang
 ./tools/seedbuild.sh build compiler/seedc.sd --out .build/seedc
 ```
 
-No macOS arm64, use `seed0` + a fonte do compilador se a release local nÃ£o
+No macOS arm64, use `seed0` + a fonte do compilador se a release local não
 mapear `sendto` (corrigido a partir de 0.1.5-alpha):
 
 ```sh
@@ -52,7 +52,7 @@ git clone https://github.com/aerunti/seed-libs.git libs
 git clone https://github.com/aerunti/dbmesh.git dbmesh
 ```
 
-## 3. DependÃªncias por plataforma
+## 3. Dependências por plataforma
 
 ### Linux
 
@@ -61,7 +61,7 @@ sudo apt-get install -y build-essential libsqlite3-dev libpq-dev \
   libmysqlclient-dev openssl python3
 ```
 
-O binÃ¡rio principal carrega `libsqlite3.so.0`, `libpq.so.5` e a biblioteca do
+O binário principal carrega `libsqlite3.so.0`, `libpq.so.5` e a biblioteca do
 MySQL/MariaDB em runtime. O proxy mTLS usa OpenSSL 3 (`libssl.so.3`).
 
 ### macOS (arm64)
@@ -81,8 +81,8 @@ O compilador mapeia:
 - SQLite vem com o sistema como `winsqlite3.dll`.
 - PostgreSQL: instale o cliente e deixe `libpq.dll` no `PATH`.
 - MySQL/MariaDB: instale o cliente e deixe a DLL correspondente no `PATH`.
-- O proxy mTLS nÃ£o Ã© validado no Windows; o binÃ¡rio principal continua
-  portÃ¡til e usa apenas HTTP local.
+- O proxy mTLS não é validado no Windows; o binário principal continua
+  portátil e usa apenas HTTP local.
 
 ## 4. Build
 
@@ -107,17 +107,16 @@ cd dbmesh
 seedc.exe src\main.sd out\dbmesh.exe windows
 ```
 
-Se vocÃª usa o compilador de uma release, o terceiro argumento `windows` jÃ¡ Ã© o
-padrÃ£o no executÃ¡vel Windows; em builds cruzados ele Ã© obrigatÃ³rio.
+Se você usa o compilador de uma release, o terceiro argumento `windows` já é o
+padrão no executável Windows; em builds cruzados ele é obrigatório.
 
-## 5. VerificaÃ§Ã£o
+## 5. Verificação
 
 ```sh
 ./out/dbmesh seed /tmp/source.db
-./out/dbmesh dump /tmp/source.db
 ```
 
-O `dump` lÃª o sink, nÃ£o o source; para um smoke test completo use o E2E:
+O smoke test completo (provider, sync e snapshot) está no E2E:
 
 ```sh
 bash tests/e2e.sh "$(command -v seedc)"
@@ -129,16 +128,17 @@ Windows:
 pwsh -File tests/e2e.ps1 -Seedc (Get-Command seedc.exe).Source
 ```
 
-## 6. Bancos para os testes de integraÃ§Ã£o
+## 6. Bancos para os testes de integração
 
 Os E2E assumem servidores locais:
 
 | Teste | Servidor |
 |---|---|
-| `postgres-e2e.sh`, `postgres-ops-e2e.sh`, `postgres-sink-e2e.sh` | PostgreSQL em `127.0.0.1:5432`, usuÃ¡rio `seed`, senha `seed`, banco `seed` |
+| `postgres-e2e.sh`, `postgres-ops-e2e.sh`, `postgres-sink-e2e.sh` | PostgreSQL em `127.0.0.1:5432`, usuário `seed`, senha `seed`, banco `seed` |
 | `mysql-e2e.sh`, `mysql-ops-e2e.sh`, `mysql-sink-e2e.sh` | MySQL em `127.0.0.1:3307` |
 | `mariadb-e2e.sh` | MariaDB 11 em `127.0.0.1:3308` |
 | `cdc-e2e.sh postgres|mysql` | mesmos servidores acima |
+| `generic-cdc-e2e.sh postgres|mysql` | mesmos servidores acima |
 
 Exemplo com containers:
 
@@ -152,9 +152,9 @@ podman run -d --name seed-mariadb -e MARIADB_ROOT_PASSWORD=root \
   -p 127.0.0.1:3308:3306 mariadb:11
 ```
 
-## 7. InstalaÃ§Ã£o como serviÃ§o
+## 7. Instalação como serviço
 
-O binÃ¡rio Ã© um processo de longa duraÃ§Ã£o sem daemonizaÃ§Ã£o prÃ³pria. Use o
+O binário é um processo de longa duração sem daemonização própria. Use o
 gerenciador do sistema. Exemplo systemd para um provider:
 
 ```ini
@@ -172,25 +172,25 @@ User=dbmesh
 WantedBy=multi-user.target
 ```
 
-Para sync contÃ­nuo, troque `serve` por `sync-daemon` e aponte para a config do
+Para sync contínuo, troque `serve` por `sync-daemon` e aponte para a config do
 sink.
 
-## 8. AtualizaÃ§Ã£o
+## 8. Atualização
 
-1. pare o serviÃ§o;
-2. substitua o binÃ¡rio;
+1. pare o serviço;
+2. substitua o binário;
 3. rode `sync-config` ou deixe o daemon refazer o ciclo;
 4. se `schema_version` mudou, o consumer refaz o snapshot automaticamente;
-5. se o cursor antigo for de uma versÃ£o anterior ao CDC, o consumer detecta e
+5. se o cursor antigo for de uma versão anterior ao CDC, o consumer detecta e
    refaz o snapshot uma vez.
 
 ## Problemas comuns
 
-- **`cannot open writer`**: outro processo mantÃ©m o SQLite aberto ou o caminho
-  nÃ£o existe; use um arquivo por provider.
-- **`libpq` nÃ£o encontrada (macOS)**: instale `libpq` via Homebrew; o caminho
-  absoluto jÃ¡ estÃ¡ no compilador 0.1.5+.
-- **`cannot open source` no MySQL/MariaDB**: confira porta, usuÃ¡rio, banco e se
+- **`cannot open writer`**: outro processo mantém o SQLite aberto ou o caminho
+  não existe; use um arquivo por provider.
+- **`libpq` não encontrada (macOS)**: instale `libpq` via Homebrew; o caminho
+  absoluto já está no compilador 0.1.5+.
+- **`cannot open source` no MySQL/MariaDB**: confira porta, usuário, banco e se
   o driver foi carregado (`ldd out/dbmesh`).
 - **`PAGE_TOO_LARGE`**: aumente `page_max_bytes` no provider e
   `response_max_bytes` no consumer.

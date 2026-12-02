@@ -67,7 +67,7 @@ dataset `items`.
 
 - `tests/e2e.sh`/`e2e.ps1` verdes em Linux, Windows e macOS arm64.
 - `tests/generic-dataset-e2e.sh` e `generic-cdc-e2e.sh` verdes em Linux
-  (SQLite/PostgreSQL/MySQL) e macOS.
+  (SQLite/PostgreSQL/MySQL) e macOS; `generic-cdc-e2e.ps1` no Windows.
 - `tests/cdc-e2e.sh` verde em SQLite, PostgreSQL e MySQL.
 - `tests/mariadb-e2e.sh` verde.
 - Release `0.1.5-alpha` publicada com `clock_epoch_ms` e `sleep_ms`.

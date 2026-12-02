@@ -48,6 +48,13 @@
 ### 1.4 DBMesh
 
 - provider com dispatcher HTTP próprio;
+- datasets genéricos read-only: `dataset`, `table`, `role`, `access`,
+  `write_mode`, `primary_key` e `column` configuráveis, com manifesto, schema,
+  snapshot, query, registry e federation próprios; o dataset `items` mantém
+  escrita/grants;
+- CDC por tabela publicada: `<tabela>_change_log` e triggers `<tabela>_cdc_*`
+  em SQLite, PostgreSQL e MySQL/MariaDB, com cursor em `seq`;
+
 - consumer CLI;
 - manifesto `dbmesh/manifest/v1` com dataset `items`;
 - auth Bearer/API key;
@@ -136,6 +143,11 @@
 - `tests/edge-placement-e2e.sh` / `tests/edge-placement-e2e.ps1` - espelho
   sincronizado servindo manifesto `edge`, snapshot/query read-only, feed vazio
   e escrita `501`;
+- `tests/generic-dataset-e2e.sh` - dataset `catalog` configurado, manifesto
+  `reference`/`write_mode=none`, snapshot/query, feed, registry e federation;
+- `tests/generic-cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e
+  `tests/generic-cdc-e2e.ps1` - change log/triggers por tabela, insert/update/
+  delete e ausência de replay para um dataset genérico;
 - `tests/cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) e `tests/cdc-e2e.ps1` -
   triggers, sequência do change log, upsert/update/delete e ausência de replay;
 - `tests/daemon-e2e.sh` / `tests/daemon-e2e.ps1` - daemon com ciclos
@@ -367,6 +379,33 @@ bash tests/outbox-lease-e2e.sh sqlite /Users/x/fake-seedc.sh
 Cobre lease ativo, expiração de lease, retry com backoff, dead-letter por 401,
 recuperação após o provider voltar e contagem final `acked=3 dead=1`.
 
+### Datasets genéricos e CDC por tabela
+
+```text
+Linux:
+bash tests/generic-dataset-e2e.sh /root/seedlang/.build/seedc
+=> ok
+
+bash tests/generic-cdc-e2e.sh sqlite /root/seedlang/.build/seedc
+=> ok (sqlite generic-cdc)
+
+bash tests/generic-cdc-e2e.sh postgres /root/seedlang/.build/seedc
+=> ok (postgres generic-cdc)
+
+bash tests/generic-cdc-e2e.sh mysql /root/seedlang/.build/seedc
+=> ok (mysql generic-cdc)
+
+macOS arm64:
+bash tests/generic-cdc-e2e.sh sqlite /Users/x/fake-seedc.sh
+=> ok (sqlite generic-cdc)
+
+Windows:
+pwsh -File tests/generic-cdc-e2e.ps1
+=> ok
+```
+
+Um dataset genérico publica `role=reference`, `write_mode=none`, feed `poll` e
+recebe seu próprio change log; escritas/grants continuam restritos a `items`.
 ### PostgreSQL/MySQL
 
 Sources e sinks: `ok` após snapshot, update, insert e delete.
@@ -392,6 +431,8 @@ adulada/ausente e consumo de `max_events`.
 
 - itens de expansão da Fase 6: expansão para outros bancos além de
   MariaDB.
+- handlers de domínio além de `item.create/update/delete`.
+- escrita/grants em datasets genéricos (hoje read-only, `501`).
 
 ### HTTP(S)
 

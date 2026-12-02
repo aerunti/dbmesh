@@ -1,36 +1,37 @@
 # DBMesh
 
-DBMesh Ã© uma **malha federada de datasets SQL**: um provider publica um dataset
+DBMesh é uma **malha federada de datasets SQL**: um provider publica um dataset
 (tabela ou view) por HTTP, consumers sincronizam esse dataset para um banco
-local e o registry descobre e consulta providers. O caminho normal de escrita Ã©
-**central-first**; escrita local offline sÃ³ existe com um grant assinado e
-limites explÃ­citos.
+local e o registry descobre e consulta providers. O caminho normal de escrita é
+**central-first**; escrita local offline só existe com um grant assinado e
+limites explícitos.
 
-DBMesh **nÃ£o Ã©** um banco de dados, um ORM ou um proxy SQL genÃ©rico. Ele expÃµe
-datasets publicados com schema e operaÃ§Ãµes declaradas.
+DBMesh **não é** um banco de dados, um ORM ou um proxy SQL genérico. Ele expõe
+datasets publicados com schema e operações declaradas.
 
-- **Estado:** alpha executÃ¡vel (`0.1.x`), com E2E em SQLite, PostgreSQL, MySQL e
+- **Estado:** alpha executável (`0.1.x`), com E2E em SQLite, PostgreSQL, MySQL e
   MariaDB.
 - **Linguagem:** [Seed](https://github.com/aerunti/seed-lang).
 - **Bibliotecas:** [seed-libs](https://github.com/aerunti/seed-libs).
 
-## O que jÃ¡ funciona
+## O que já funciona
 
-| Ãrea | ImplementaÃ§Ã£o |
+| Área | Implementação |
 |---|---|
 | Sources | SQLite, PostgreSQL, MySQL, MariaDB |
 | Sinks | SQLite, PostgreSQL, MySQL, MariaDB |
 | Transporte | HTTP/1.1, snapshot chunked >10 MiB, HTTPS/mTLS no terminador |
-| AutenticaÃ§Ã£o | Bearer token / `X-DBMesh-Key` |
+| Autenticação | Bearer token / `X-DBMesh-Key` |
 | Leitura | manifesto, schema, snapshot paginado, change feed CDC, query read-only |
 | CDC | change log + triggers por tabela publicada nos quatro sources |
+| Datasets | `items` com escrita e datasets genéricos read-only com CDC (`catalog`, ...) |
 | Escrita | `POST /v1/operations` central-first, idempotente, `expected_version` |
 | Offline | grants HMAC-SHA256 ou Ed25519, allowlist, validade, `max_events` |
 | Outbox | lease, retry com backoff, dead-letter, assinatura por evento |
 | Registry | crawl de manifestos, busca, `trust`/`rank`, `min_trust` |
 | Federation | query entre providers, pushdown por alias, inner/left join, `count`/`sum`, `group_by` |
 | Schema | `schema_version`, endpoint de schema, add/rename/drop propagados |
-| OperaÃ§Ã£o | rate limit, CORS, `/ready`, `/metrics`, daemon contÃ­nuo, edge placement |
+| Operação | rate limit, CORS, `/ready`, `/metrics`, daemon contínuo, edge placement |
 
 ## Arquitetura
 
@@ -50,16 +51,16 @@ datasets publicados com schema e operaÃ§Ãµes declaradas.
         +-------------------+          +-------------------+
 ```
 
-- **Provider** lÃª o banco de origem e publica o dataset.
-- **Consumer** mantÃ©m um sink local e um outbox transacional.
+- **Provider** lê o banco de origem e publica o dataset.
+- **Consumer** mantém um sink local e um outbox transacional.
 - **Registry** guarda apenas metadados de manifesto, nunca linhas.
-- **Edge** Ã© um consumer terminal que serve o espelho local somente leitura.
+- **Edge** é um consumer terminal que serve o espelho local somente leitura.
 
 ## Requisitos
 
 - Compilador Seed **0.1.5-alpha ou posterior** (inclui `clock_epoch_ms` e
   `sleep_ms`).
-- Checkout de `seed-libs` como diretÃ³rio irmÃ£o de `dbmesh` (os imports usam
+- Checkout de `seed-libs` como diretório irmão de `dbmesh` (os imports usam
   `../../libs`).
 - Bibliotecas de cliente dos bancos usados: SQLite, PostgreSQL (`libpq`) e/ou
   MySQL/MariaDB (`libmysqlclient`/`libmariadb`).
@@ -67,7 +68,7 @@ datasets publicados com schema e operaÃ§Ãµes declaradas.
 
 Detalhes por sistema em [INSTALL.md](INSTALL.md).
 
-## InÃ­cio rÃ¡pido
+## Início rápido
 
 Layout de trabalho:
 
@@ -101,7 +102,7 @@ Em outro terminal:
 ./out/dbmesh dump /tmp/sink.db
 ```
 
-SaÃ­da esperada:
+Saída esperada:
 
 ```text
 1|alpha|10.00|1
@@ -115,19 +116,19 @@ curl -H 'Authorization: Bearer secret' \
   http://127.0.0.1:18585/v1/datasets/items/snapshot?page=1&limit=10
 ```
 
-Mais exemplos (consumer contÃ­nuo, edge, registry, federation, grants, mTLS) em
+Mais exemplos (consumer contínuo, edge, registry, federation, grants, mTLS) em
 [USAGE.md](USAGE.md).
 
 ## Comandos principais
 
 ```text
 serve CONFIG            provider/edge HTTP server
-sync PORT SINK TOKEN    sync Ãºnico
-sync-config CONFIG      sync via arquivo de configuraÃ§Ã£o
-sync-daemon CONFIG      sync contÃ­nuo
+sync PORT SINK TOKEN    sync único
+sync-config CONFIG      sync via arquivo de configuração
+sync-daemon CONFIG      sync contínuo
 dump-config CONFIG      dump do sink
 seed DB                 cria o dataset de exemplo
-operate PORT TOKEN BODY operaÃ§Ã£o central-first
+operate PORT TOKEN BODY operação central-first
 grant-issue ...         emite grant offline
 outbox-post ...         envia lote ao provider
 outbox-flush ...        drena o outbox local
@@ -135,21 +136,21 @@ registry-serve CONFIG   registry HTTP
 registry-crawl CONFIG   crawl de manifestos
 ```
 
-ReferÃªncia completa em [USAGE.md](USAGE.md).
+Referência completa em [USAGE.md](USAGE.md).
 
 ## Endpoints
 
 Provider/edge:
 
-| MÃ©todo | Rota |
+| Método | Rota |
 |---|---|
 | GET | `/v1/health` |
 | GET | `/v1/ready` |
 | GET | `/v1/metrics` |
 | GET | `/v1/manifest` |
-| GET | `/v1/datasets/items/schema` |
-| GET | `/v1/datasets/items/snapshot` |
-| GET | `/v1/datasets/items/changes` |
+| GET | `/v1/datasets/<dataset>/schema` |
+| GET | `/v1/datasets/<dataset>/snapshot` |
+| GET | `/v1/datasets/<dataset>/changes` |
 | POST | `/v1/query` |
 | POST | `/v1/operations` |
 | POST | `/v1/offline-grants` |
@@ -157,7 +158,7 @@ Provider/edge:
 
 Registry:
 
-| MÃ©todo | Rota |
+| Método | Rota |
 |---|---|
 | GET | `/v1/registry/health` |
 | GET | `/v1/registry/ready` |
@@ -169,7 +170,7 @@ Registry:
 
 ## Testes
 
-Cada funcionalidade tem um E2E prÃ³prio em `tests/`. Os principais:
+Cada funcionalidade tem um E2E próprio em `tests/`. Os principais:
 
 ```sh
 bash tests/e2e.sh /caminho/seedc
@@ -177,6 +178,10 @@ bash tests/stream-e2e.sh /caminho/seedc
 bash tests/cdc-e2e.sh sqlite /caminho/seedc
 bash tests/cdc-e2e.sh postgres /caminho/seedc
 bash tests/cdc-e2e.sh mysql /caminho/seedc
+bash tests/generic-dataset-e2e.sh /caminho/seedc
+bash tests/generic-cdc-e2e.sh sqlite /caminho/seedc
+bash tests/generic-cdc-e2e.sh postgres /caminho/seedc
+bash tests/generic-cdc-e2e.sh mysql /caminho/seedc
 bash tests/mariadb-e2e.sh /caminho/seedc
 bash tests/outbox-lease-e2e.sh sqlite /caminho/seedc
 bash tests/registry-e2e.sh /caminho/seedc
@@ -196,36 +201,39 @@ Windows:
 ```powershell
 pwsh -File tests/e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
+pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\caminho\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\caminho\seedc.exe
 ```
 
 Os testes de PostgreSQL/MySQL/MariaDB esperam servidores locais e criam/derrubam
 tabelas; veja [INSTALL.md](INSTALL.md).
 
-## LimitaÃ§Ãµes conhecidas
+## Limitações conhecidas
 
-- O dataset publicado no slice Ã© `items`; handlers de domÃ­nio arbitrÃ¡rios ainda
-  nÃ£o existem.
-- O snapshot Ã© construÃ­do em memÃ³ria antes do streaming; hÃ¡ limite por rota.
-- mTLS Ã© terminado por um processo separado (`dbmesh-tls-proxy`), nÃ£o pelo
-  binÃ¡rio principal.
+- O dataset `items` tem handlers `item.create/update/delete`; handlers de
+  domínio arbitrários ainda não existem.
+- Datasets genéricos são read-only: publicam snapshot e CDC, mas recusam
+  operações e grants com `501`.
+- O snapshot é construído em memória antes do streaming; há limite por rota.
+- mTLS é terminado por um processo separado (`dbmesh-tls-proxy`), não pelo
+  binário principal.
 - Escrita offline exige `grant` assinado e assinatura por evento quando
   `require_event_signature=1`.
-- Cursors antigos (baseados em `version`) sÃ£o migrados com um novo snapshot
-  quando ficam Ã  frente da sequÃªncia do change log.
-- Federation Ã© read-only e nÃ£o faz sharding/rebalanceamento.
+- Cursors antigos (baseados em `version`) são migrados com um novo snapshot
+  quando ficam à frente da sequência do change log.
+- Federation é read-only e não faz sharding/rebalanceamento.
 
-## DocumentaÃ§Ã£o
+## Documentação
 
-- [INSTALL.md](INSTALL.md) â€” instalaÃ§Ã£o, dependÃªncias e build por plataforma
-- [USAGE.md](USAGE.md) â€” configuraÃ§Ã£o, CLI, API e cenÃ¡rios
-- [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) â€” especificaÃ§Ã£o tÃ©cnica
-- [PRD.md](PRD.md) â€” requisitos de produto
-- [HTTP_STACK_PREREQUISITES.md](HTTP_STACK_PREREQUISITES.md) â€” stack HTTP(S)
-- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) â€” estado e evidÃªncias
+- [INSTALL.md](INSTALL.md) — instalação, dependências e build por plataforma
+- [USAGE.md](USAGE.md) — configuração, CLI, API e cenários
+- [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md) — especificação técnica
+- [PRD.md](PRD.md) — requisitos de produto
+- [HTTP_STACK_PREREQUISITES.md](HTTP_STACK_PREREQUISITES.md) — stack HTTP(S)
+- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) — estado e evidências
 - [SCOPE_V0_1.md](SCOPE_V0_1.md) — escopo explícito da versão 0.1
 - [CHANGELOG.md](CHANGELOG.md)
 
-## LicenÃ§a
+## Licença
 
-MIT â€” veja [LICENSE](LICENSE).
+MIT — veja [LICENSE](LICENSE).
