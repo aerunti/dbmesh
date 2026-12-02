@@ -47,4 +47,6 @@ First executable DBMesh release.
   and query;
 - consumer `status`, `verify` and `compact` commands, with feed-based lag and
   acked-outbox pruning;
+- structured JSON logs per request (provider/registry) and per sync (consumer),
+  with request id, route, status, latency and operation id;
 - E2E suites on Linux, Windows and macOS arm64 for the features above.

@@ -34,7 +34,7 @@ published datasets with a declared schema and declared operations.
 | Registry | manifest crawl, search, `trust`/`rank`, `min_trust` |
 | Federation | cross-provider query, alias pushdown, inner/left join, `count`/`sum`, `group_by` |
 | Schema | `schema_version`, schema endpoint, add/rename/drop propagated |
-| Operations | rate limit, CORS, `/ready`, `/metrics`, `status`/`verify`/`compact`, continuous daemon, edge placement |
+| Operations | rate limit, CORS, `/ready`, `/metrics`, structured JSON logs, `status`/`verify`/`compact`, continuous daemon, edge placement |
 
 ## Architecture
 
@@ -208,6 +208,7 @@ bash tests/policy-e2e.sh sqlite /path/to/seedc
 bash tests/policy-e2e.sh postgres /path/to/seedc
 bash tests/policy-e2e.sh mysql /path/to/seedc
 bash tests/consumer-tools-e2e.sh /path/to/seedc
+bash tests/structured-logs-e2e.sh /path/to/seedc
 bash tests/mariadb-e2e.sh /path/to/seedc
 bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
 bash tests/registry-e2e.sh /path/to/seedc
@@ -235,6 +236,7 @@ pwsh -File tests/checksum-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/oidc-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/policy-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/consumer-tools-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/structured-logs-e2e.ps1 -Seedc C:\path\seedc.exe
 pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
 ```
 

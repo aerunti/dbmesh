@@ -45,6 +45,8 @@
 - consumer `status` (cursor, watermark, provider feed lag, rows, outbox),
   `verify` (sync state, cursor order, sink schema, provider reachability) and
   `compact` (prune acked outbox rows), with `feed_watermark` in `/v1/metrics`;
+- structured JSON logs per request (provider and registry) and per sync
+  (consumer), with request id, operation id, route, status and latency;
 - signed manifest (HMAC-SHA256/Ed25519) and consumer verification, with
   `require_manifest_signature`;
 - public discovery at `/.well-known/dbmesh.json`;
@@ -177,7 +179,10 @@
   read-only enforcement;
 - `tests/consumer-tools-e2e.sh` and `.ps1` — status before/after sync, feed lag
   after a provider mutation, verify success and failure (missing state, cursor
-  ahead of watermark, missing sink column), outbox counts and compact.
+  ahead of watermark, missing sink column), outbox counts and compact;
+- `tests/structured-logs-e2e.sh` and `.ps1` — provider JSON log fields and
+  request-id echo, generated ids, operation id, 429 log, consumer success log,
+  and consumer error log.
 
 Scenarios: snapshot, incremental feed, update/insert/delete, 401, POST JSON,
 confirmed/idempotent/conflicting operation, replication, issued grant,
@@ -204,6 +209,7 @@ pwsh -File tests/checksum-e2e.ps1           => ok
 pwsh -File tests/oidc-e2e.ps1               => ok
 pwsh -File tests/policy-e2e.ps1             => ok
 pwsh -File tests/consumer-tools-e2e.ps1     => ok
+pwsh -File tests/structured-logs-e2e.ps1    => ok
 ```
 
 ### Linux
@@ -232,6 +238,20 @@ bash tests/manifest-signature-e2e.sh sqlite
 bash tests/public-read-e2e.sh sqlite
 => ok
 ```
+
+### Structured logs
+
+```text
+bash tests/structured-logs-e2e.sh /root/seedlang/.build/seedc
+=> ok (structured logs)
+
+pwsh -File tests/structured-logs-e2e.ps1
+=> ok
+```
+
+Provider and registry log one JSON line per request (`request_id`, `route`,
+`status`, `latency_ms`, `dataset`, `operation_id`). The consumer logs one line
+per sync with `cursor`, `watermark`, `latency_ms` and an error code on failure.
 
 ### Consumer status, verify and compact
 
@@ -343,7 +363,7 @@ bash tests/mariadb-e2e.sh
 - grant value limits (FR-31), contingency audit (FR-32), local record+outbox
   transaction (FR-33), `needs_review` (FR-36) and full offline statuses
   (FR-37);
-- structured logs (FR-41) and alerts (FR-43);
+- alerts (FR-43);
 - federation over more than two datasets, subqueries or arbitrary SQL;
 - databases beyond SQLite, PostgreSQL, MySQL and MariaDB;
 - snapshots that stream without materializing the page.

@@ -496,6 +496,35 @@ against the provider schema and provider reachability. It prints
 `compact` deletes `acked` outbox rows and prints the count. Pending, inflight
 and dead entries are kept.
 
+### 3.8.2 Structured logs
+
+The provider and the consumer write one JSON object per line to stdout. The
+provider line is emitted for every request, including bad requests, preflight
+and rate-limited calls:
+
+```json
+{"ts_ms":1796213008449,"role":"provider","request_id":"log-schema-1",
+ "method":"GET","path":"/v1/datasets/items/schema","route":"schema",
+ "status":200,"latency_ms":2,"dataset":"items","operation_id":""}
+```
+
+- `X-Request-ID` is echoed when present; otherwise the provider generates
+  `dm-<monotonic>-<seq>`;
+- `operation_id` is filled for `POST /v1/operations`;
+- the registry emits the same shape with `role:"registry"`.
+
+The consumer emits one line per sync attempt:
+
+```json
+{"ts_ms":1796213008449,"role":"consumer","request_id":"cons-1250722366-1",
+ "operation":"sync","dataset":"items","status":"ok","cursor":5,
+ "watermark":5,"latency_ms":3,"error":""}
+```
+
+A failed sync has `status:"error"` and an `error` code (`sink`, `manifest`,
+`manifest_signature`, `schema`, `snapshot`, `snapshot_checksum`, `changes`,
+`changes_checksum`, `state`).
+
 ### 3.9 Observability
 
 ```sh

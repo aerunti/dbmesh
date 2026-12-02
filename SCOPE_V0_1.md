@@ -14,6 +14,7 @@ explicitly out of scope.
 | OIDC JWT auth (HS256/RS256 via PEM or JWKS) alongside the API key | delivered |
 | Row/column policies (`expose_column`, `tenant_column`/`tenant_value`) | delivered |
 | Consumer `status`, `verify` and `compact` | delivered |
+| Structured JSON logs with request/operation id, route, status and latency | delivered |
 | Public discovery at `/.well-known/dbmesh.json` | delivered |
 | `access=public` with anonymous reads under rate limit | delivered |
 | Chunked snapshot above 10 MiB, per-route limit | delivered |
@@ -87,7 +88,7 @@ column=version|int64
 - Grant value limits (FR-31), contingency activation/termination audit (FR-32),
   local record+outbox transaction (FR-33), `needs_review` (FR-36) and the full
   offline status set (FR-37).
-- Structured logs (FR-41) and alerts (FR-43).
+- Alerts (FR-43).
 - Sharding, rebalancing and global 2PC.
 - Databases beyond SQLite, PostgreSQL, MySQL and MariaDB.
 - Federation over more than two datasets in a join, subqueries or arbitrary SQL.
@@ -98,8 +99,9 @@ column=version|int64
 - `tests/e2e.sh`/`e2e.ps1` green on Linux, Windows and macOS arm64.
 - `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
   `manifest-signature-e2e.sh`, `public-read-e2e.sh`, `checksum-e2e.sh`,
-  `oidc-e2e.sh`, `policy-e2e.sh` and `consumer-tools-e2e.sh` green on Linux
-  (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites on Windows.
+  `oidc-e2e.sh`, `policy-e2e.sh`, `consumer-tools-e2e.sh` and
+  `structured-logs-e2e.sh` green on Linux (SQLite/PostgreSQL/MySQL) and macOS;
+  the matching `.ps1` suites on Windows.
 - `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
 - `tests/mariadb-e2e.sh` green.
 
