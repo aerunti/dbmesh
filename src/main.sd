@@ -357,7 +357,7 @@ fn dbmesh_config_set(ref cfg: SourceConfig, key: string, value: string) {
 
 fn dbmesh_config_load(path: string) -> SourceConfig {
   let cfg = dbmesh_config_default();
-  let text = fs_read_text(path);
+  let text = fs_read_text_fatal(path);
   let lines = text_split_all(text, "\n");
   let i = 0;
   while i < len(lines) {
@@ -4171,10 +4171,10 @@ fn dbmesh_oidc_prepare(cfg: SourceConfig) {
   g_oidc_pem = "";
   g_oidc_jwks = "";
   if cfg.oidc_public_key_file != "" {
-    g_oidc_pem = fs_read_text(cfg.oidc_public_key_file);
+    g_oidc_pem = fs_read_text_fatal(cfg.oidc_public_key_file);
   }
   if cfg.oidc_jwks_file != "" {
-    g_oidc_jwks = fs_read_text(cfg.oidc_jwks_file);
+    g_oidc_jwks = fs_read_text_fatal(cfg.oidc_jwks_file);
   }
   if cfg.oidc_jwks_url != "" {
     if text_starts_with(cfg.oidc_jwks_url, "https://") {

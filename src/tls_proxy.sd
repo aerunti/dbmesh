@@ -35,7 +35,7 @@ fn proxy_set(ref cfg: ProxyConfig, key: string, value: string) {
 
 fn proxy_load(path: string) -> ProxyConfig {
   let cfg = proxy_default();
-  let text = fs_read_text(path);
+  let text = fs_read_text_fatal(path);
   let lines = text_split_all(text, "\n");
   let i = 0;
   while i < len(lines) {
