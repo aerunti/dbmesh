@@ -1206,7 +1206,7 @@ fn dbmesh_query_value_text(ref doc: JsonDoc, idx: int) -> string {
 
 fn dbmesh_query(cfg: SourceConfig, body: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_1209 = json_parse_into(ref doc, body);
   let dataset = cfg.dataset;
   let dataset_idx = json_object_get(ref doc, 0, "dataset");
   if dataset_idx >= 0 { dataset = json_string(ref doc, dataset_idx); }
@@ -1823,7 +1823,7 @@ fn dbmesh_operation_parse_generic(cfg: SourceConfig,
       op_type: "", id: 0, name: "", price: "", delta: "", has_expected: false,
       expected_version: 0 };
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_1826 = json_parse_into(ref doc, body);
   let op_idx = json_object_get(ref doc, 0, "operation_id");
   let type_idx = json_object_get(ref doc, 0, "type");
   let payload_idx = json_object_get(ref doc, 0, "payload");
@@ -1985,7 +1985,7 @@ fn dbmesh_operation_generic_sqlite(db: int, cfg: SourceConfig,
   let input = dbmesh_operation_parse_generic(cfg, body);
   if !input.ok { return dbmesh_operation_error_response(input.error); }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_1988 = json_parse_into(ref doc, body);
   let payload = json_object_get(ref doc, 0, "payload");
   let hash = dbmesh_sha256_hex(body);
   let params = List[DbValue]();
@@ -2105,7 +2105,7 @@ fn dbmesh_operation_generic_pg(cfg: SourceConfig, body: string) -> string {
   let input = dbmesh_operation_parse_generic(cfg, body);
   if !input.ok { return dbmesh_operation_error_response(input.error); }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_2108 = json_parse_into(ref doc, body);
   let payload = json_object_get(ref doc, 0, "payload");
   let hash = dbmesh_sha256_hex(body);
   match pg_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
@@ -2237,7 +2237,7 @@ fn dbmesh_operation_generic_mysql(cfg: SourceConfig, body: string) -> string {
   let input = dbmesh_operation_parse_generic(cfg, body);
   if !input.ok { return dbmesh_operation_error_response(input.error); }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_2240 = json_parse_into(ref doc, body);
   let payload = json_object_get(ref doc, 0, "payload");
   let hash = dbmesh_sha256_hex(body);
   match mysql_connect(cfg.host, cfg.dbport, cfg.user, cfg.password,
@@ -2308,7 +2308,7 @@ fn dbmesh_operation_generic_mysql(cfg: SourceConfig, body: string) -> string {
 
 fn dbmesh_operation_parse(body: string) -> OperationInput {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_2311 = json_parse_into(ref doc, body);
   let op_idx = json_object_get(ref doc, 0, "operation_id");
   let type_idx = json_object_get(ref doc, 0, "type");
   let payload_idx = json_object_get(ref doc, 0, "payload");
@@ -2507,7 +2507,7 @@ fn dbmesh_op_apply(db: int, op_type: string, payload: int,
 
 fn dbmesh_operation(wdb: int, body: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_2510 = json_parse_into(ref doc, body);
   let op_idx = json_object_get(ref doc, 0, "operation_id");
   let type_idx = json_object_get(ref doc, 0, "type");
   let payload_idx = json_object_get(ref doc, 0, "payload");
@@ -3021,7 +3021,7 @@ fn dbmesh_event_value_cents(payload: string) -> int {
   if text_find(payload, "\"price\"") < 0 &&
      text_find(payload, "\"value\"") < 0 { return -1; }
   let doc = json_new();
-  json_parse_into(ref doc, payload);
+  let parse_result_3024 = json_parse_into(ref doc, payload);
   let idx = json_object_get(ref doc, 0, "price");
   if idx < 0 { idx = json_object_get(ref doc, 0, "value"); }
   if idx < 0 { return -1; }
@@ -3148,7 +3148,7 @@ fn dbmesh_grant_parse(cfg: SourceConfig,
         valid_from_ms: 0, valid_until_ms: 0, signature: "" };
   }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_3151 = json_parse_into(ref doc, body);
   let id_idx = json_object_get(ref doc, 0, "grant_id");
   let device_idx = json_object_get(ref doc, 0, "device_id");
   let allowed_idx = json_object_get(ref doc, 0, "allowed_operations");
@@ -3462,7 +3462,7 @@ fn dbmesh_grant_consume(db: int, grant_id: string, value_cents: int) {
 
 fn dbmesh_outbox_parse(cfg: SourceConfig, body: string) -> OutboxInput {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_3465 = json_parse_into(ref doc, body);
   let events = json_object_get(ref doc, 0, "events");
   let empty = List[string]();
   if events < 0 {
@@ -3924,9 +3924,9 @@ fn dbmesh_init_remote(cfg: SourceConfig) -> bool {
             cdc_log + " (item_id, op, version) values (old.id, 'delete', old.version); return old; end if; insert into " +
             cdc_log + " (item_id, op, version) values (new.id, " + cdc_op +
             ", new.version); return new; end; $$ language plpgsql";
-        let fn = pg_query(ref socket, fn_query);
-        if !db_result_ok(ref fn) {
-          print("dbmesh: postgres cdc function failed: " + db_result_error(ref fn));
+        let fn_result = pg_query(ref socket, fn_query);
+        if !db_result_ok(ref fn_result) {
+          print("dbmesh: postgres cdc function failed: " + db_result_error(ref fn_result));
           pg_close(socket);
           return false;
         }
@@ -4197,7 +4197,7 @@ fn dbmesh_oidc_jwks_der() -> bytes {
   let empty = buffer(0);
   if g_oidc_jwks == "" { return empty; }
   let doc = json_new();
-  json_parse_into(ref doc, g_oidc_jwks);
+  let parse_result_4200 = json_parse_into(ref doc, g_oidc_jwks);
   let keys = json_object_get(ref doc, 0, "keys");
   if keys < 0 { return empty; }
   let i = 0;
@@ -4246,7 +4246,7 @@ fn dbmesh_oidc_verify(cfg: SourceConfig, token: string) -> bool {
   let signature = "";
   if !jwt_split(token, ref header, ref payload, ref signature) { return false; }
   let hdoc = json_new();
-  json_parse_into(ref hdoc, jwt_decode_text(header));
+  let parse_result_4249 = json_parse_into(ref hdoc, jwt_decode_text(header));
   let alg_idx = json_object_get(ref hdoc, 0, "alg");
   if alg_idx < 0 || json_kind(ref hdoc, alg_idx) != 4 { return false; }
   let alg = json_string(ref hdoc, alg_idx);
@@ -4265,7 +4265,7 @@ fn dbmesh_oidc_verify(cfg: SourceConfig, token: string) -> bool {
   if !signed { return false; }
 
   let pdoc = json_new();
-  json_parse_into(ref pdoc, jwt_decode_text(payload));
+  let parse_result_4268 = json_parse_into(ref pdoc, jwt_decode_text(payload));
   let iss_idx = json_object_get(ref pdoc, 0, "iss");
   if iss_idx < 0 || json_kind(ref pdoc, iss_idx) != 4 { return false; }
   if json_string(ref pdoc, iss_idx) != cfg.oidc_issuer { return false; }
@@ -4418,7 +4418,7 @@ fn dbmesh_sql_query(cfg: SourceConfig, body: string) -> string {
         "set sql_bypass_policies=1 to allow");
   }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_4421 = json_parse_into(ref doc, body);
   let sql_idx = json_object_get(ref doc, 0, "sql");
   if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
     return dbmesh_error_response(400, "SQL_REQUIRED", "sql is required");
@@ -4511,7 +4511,7 @@ fn dbmesh_request_id(headers: string, started: int) -> string {
 fn dbmesh_operation_id_from_body(body: string) -> string {
   if body == "" { return ""; }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_4514 = json_parse_into(ref doc, body);
   let idx = json_object_get(ref doc, 0, "operation_id");
   if idx < 0 || json_kind(ref doc, idx) != 4 { return ""; }
   return json_string(ref doc, idx);
@@ -5092,7 +5092,7 @@ fn dbmesh_registry_upsert_provider(db: int, provider_id: string,
 fn dbmesh_registry_store_datasets(db: int, provider_id: string,
                                   manifest_json: string) {
   let doc = json_new();
-  json_parse_into(ref doc, manifest_json);
+  let parse_result_5095 = json_parse_into(ref doc, manifest_json);
   let datasets = json_object_get(ref doc, 0, "datasets");
   if datasets < 0 { return; }
   let clear_params = List[DbValue]();
@@ -5412,7 +5412,7 @@ fn dbmesh_fed_fetch(db: int, provider_id: string, dataset: string,
     }
     Result.Ok(response_body) => {
       let provider_doc = json_new();
-      json_parse_into(ref provider_doc, response_body);
+      let parse_result_5415 = json_parse_into(ref provider_doc, response_body);
       let data = json_object_get(ref provider_doc, 0, "data");
       let columns_idx = json_object_get(ref provider_doc, data, "columns");
       let rows_idx = json_object_get(ref provider_doc, data, "rows");
@@ -5453,7 +5453,7 @@ fn dbmesh_fed_fetch(db: int, provider_id: string, dataset: string,
 fn dbmesh_fed_row_value(columns: List[string], row_json: string,
                         name: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, row_json);
+  let parse_result_5456 = json_parse_into(ref doc, row_json);
   let width = json_array_len(ref doc, 0);
   let i = 0;
   while i < len(columns) {
@@ -5764,7 +5764,7 @@ fn dbmesh_registry_query_advanced(db: int, ref doc: JsonDoc, datasets: int,
     while m < len(merged) {
       let row = get(ref merged, m);
       let row_doc = json_new();
-      json_parse_into(ref row_doc, row);
+      let parse_result_5767 = json_parse_into(ref row_doc, row);
       let key = "";
       let values = "[";
       let g = 0;
@@ -5899,7 +5899,7 @@ fn dbmesh_fed_json_column(ref doc: JsonDoc, columns: List[string],
 
 fn dbmesh_registry_query(db: int, body: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_5902 = json_parse_into(ref doc, body);
   let datasets = json_object_get(ref doc, 0, "datasets");
   if datasets < 0 || json_kind(ref doc, datasets) != 5 ||
      json_array_len(ref doc, datasets) == 0 {
@@ -5965,7 +5965,7 @@ fn dbmesh_registry_query(db: int, body: string) -> string {
       }
       Result.Ok(response_body) => {
         let provider_doc = json_new();
-        json_parse_into(ref provider_doc, response_body);
+        let parse_result_5968 = json_parse_into(ref provider_doc, response_body);
         let data = json_object_get(ref provider_doc, 0, "data");
         let provider_rows = json_object_get(ref provider_doc, data, "rows");
         if provider_rows >= 0 && json_kind(ref provider_doc, provider_rows) == 5 {
@@ -6342,7 +6342,7 @@ fn dbmesh_fetch_schema(cfg: SourceConfig) -> SchemaInfo {
         columns: empty, types: empty };
   }
   let doc = json_new();
-  json_parse_into(ref doc, response.body);
+  let parse_result_6345 = json_parse_into(ref doc, response.body);
   let version_idx = json_object_get(ref doc, 0, "schema_version");
   let columns_idx = json_object_get(ref doc, 0, "columns");
   if version_idx < 0 || columns_idx < 0 {
@@ -6762,7 +6762,7 @@ fn dbmesh_sink_upsert_array(cfg: SourceConfig, schema: SchemaInfo,
 fn dbmesh_apply_snapshot(cfg: SourceConfig, schema: SchemaInfo,
                          text: string) -> int {
   let doc = json_new();
-  json_parse_into(ref doc, text);
+  let parse_result_6765 = json_parse_into(ref doc, text);
   let rows = json_object_get(ref doc, 0, "rows");
   if rows < 0 { return 0; }
   let count = json_array_len(ref doc, rows);
@@ -6778,7 +6778,7 @@ fn dbmesh_apply_snapshot(cfg: SourceConfig, schema: SchemaInfo,
 }
 fn dbmesh_snapshot_watermark(text: string) -> int {
   let doc = json_new();
-  json_parse_into(ref doc, text);
+  let parse_result_6781 = json_parse_into(ref doc, text);
   let idx = json_object_get(ref doc, 0, "watermark");
   if idx < 0 { return 0; }
   return json_int(ref doc, idx);
@@ -6786,7 +6786,7 @@ fn dbmesh_snapshot_watermark(text: string) -> int {
 
 fn dbmesh_response_has_more(text: string) -> bool {
   let doc = json_new();
-  json_parse_into(ref doc, text);
+  let parse_result_6789 = json_parse_into(ref doc, text);
   let idx = json_object_get(ref doc, 0, "has_more");
   if idx < 0 { return false; }
   return json_kind(ref doc, idx) == 2;
@@ -6795,7 +6795,7 @@ fn dbmesh_response_has_more(text: string) -> bool {
 fn dbmesh_apply_changes(cfg: SourceConfig, schema: SchemaInfo,
                         text: string) -> int {
   let doc = json_new();
-  json_parse_into(ref doc, text);
+  let parse_result_6798 = json_parse_into(ref doc, text);
   let changes = json_object_get(ref doc, 0, "changes");
   if changes < 0 { return dbmesh_get_state_cfg(cfg, cfg.dataset, "cursor_pos"); }
   let count = json_array_len(ref doc, changes);
@@ -6822,7 +6822,7 @@ fn dbmesh_apply_changes(cfg: SourceConfig, schema: SchemaInfo,
 }
 fn dbmesh_manifest_feed(text: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, text);
+  let parse_result_6825 = json_parse_into(ref doc, text);
   let datasets = json_object_get(ref doc, 0, "datasets");
   if datasets < 0 || json_array_len(ref doc, datasets) == 0 { return ""; }
   let first = json_array_at(ref doc, datasets, 0);
@@ -6873,7 +6873,7 @@ fn dbmesh_provider_watermark(cfg: SourceConfig) -> int {
                                  cfg.response_max_bytes);
   if !dbmesh_response_success(response) { return -1; }
   let doc = json_new();
-  json_parse_into(ref doc, response.body);
+  let parse_result_6876 = json_parse_into(ref doc, response.body);
   let dataset = json_object_get(ref doc, 0, "dataset");
   if dataset < 0 { return -1; }
   let idx = json_object_get(ref doc, dataset, "feed_watermark");
@@ -7169,7 +7169,7 @@ fn dbmesh_sync_cfg(cfg: SourceConfig) -> bool {
       return false;
     }
     let doc = json_new();
-    json_parse_into(ref doc, response.body);
+    let parse_result_7172 = json_parse_into(ref doc, response.body);
     let changes = json_object_get(ref doc, 0, "changes");
     let count = 0;
     if changes >= 0 { count = json_array_len(ref doc, changes); }
@@ -7353,7 +7353,7 @@ fn dbmesh_outbox_body(ref rows: DbResult, cfg: SourceConfig) -> string {
 fn dbmesh_outbox_apply_results(db: int, lease_id: string,
                                cfg: SourceConfig, body: string) {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_7356 = json_parse_into(ref doc, body);
   let results = json_object_get(ref doc, 0, "results");
   let n = 0;
   if results >= 0 { n = json_array_len(ref doc, results); }
@@ -7532,7 +7532,7 @@ fn dbmesh_local_write_error(code: string, message: string) -> bool {
 
 fn dbmesh_local_write(sink_path: string, body: string) -> bool {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_7535 = json_parse_into(ref doc, body);
   let event_idx = json_object_get(ref doc, 0, "event_id");
   let type_idx = json_object_get(ref doc, 0, "type");
   let payload_idx = json_object_get(ref doc, 0, "payload");
@@ -7552,7 +7552,7 @@ fn dbmesh_local_write(sink_path: string, body: string) -> bool {
         "event_id and type must not be empty");
   }
   let pdoc = json_new();
-  json_parse_into(ref pdoc, payload);
+  let parse_result_7555 = json_parse_into(ref pdoc, payload);
   let id_idx = json_object_get(ref pdoc, 0, "id");
   if id_idx < 0 || json_kind(ref pdoc, id_idx) != 3 {
     return dbmesh_local_write_error("BAD_REQUEST",
@@ -8648,7 +8648,7 @@ fn dbmesh_exec_one(cfg: SourceConfig, sql: string, params: List[DbValue],
 
 fn dbmesh_sql_exec(cfg: SourceConfig, body: string) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_8651 = json_parse_into(ref doc, body);
   let target = cfg;
   let ds_idx = json_object_get(ref doc, 0, "dataset");
   if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
@@ -8914,7 +8914,7 @@ fn dbmesh_batch_mysql(cfg: SourceConfig, ref doc: JsonDoc, stmts: int,
 
 fn dbmesh_batch_run(cfg: SourceConfig, body: string, force_tx: bool) -> string {
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_8917 = json_parse_into(ref doc, body);
   let target = cfg;
   let ds_idx = json_object_get(ref doc, 0, "dataset");
   if ds_idx >= 0 && json_kind(ref doc, ds_idx) == 4 {
@@ -9018,7 +9018,7 @@ fn dbmesh_live_query(cfg: SourceConfig, sess_db: int, ref sess_sock: file,
                                  "session not found or expired");
   }
   let doc = json_new();
-  json_parse_into(ref doc, body);
+  let parse_result_9021 = json_parse_into(ref doc, body);
   let sql_idx = json_object_get(ref doc, 0, "sql");
   if sql_idx < 0 { sql_idx = json_object_get(ref doc, 0, "query"); }
   if sql_idx < 0 || json_kind(ref doc, sql_idx) != 4 {
