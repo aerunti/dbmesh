@@ -150,91 +150,91 @@
 
 ### 1.5 Executable tests
 
-- `tests/e2e.ps1` — Windows;
-- `tests/e2e.sh` — Linux and macOS (ephemeral port);
-- `tests/stream-e2e.ps1`/`stream-e2e.sh` — authenticated snapshot >10 MiB and
+- `tests/e2e.sd` — Windows;
+- `tests/e2e.sd` — Linux and macOS (ephemeral port);
+- `tests/stream-e2e.sd`/`stream-e2e.sd` — authenticated snapshot >10 MiB and
   `page_max_bytes` refusal;
-- `tests/postgres-e2e.sh`, `tests/mysql-e2e.sh`;
-- `tests/postgres-ops-e2e.sh`, `tests/mysql-ops-e2e.sh` — operations,
+- `tests/postgres-e2e.sd`, `tests/mysql-e2e.sd`;
+- `tests/postgres-ops-e2e.sd`, `tests/mysql-ops-e2e.sd` — operations,
   transactional idempotency, signed grants, per-event signatures and outbox;
-- `tests/outbox-lease-e2e.sh` — lease, retry/backoff and dead-letter against
+- `tests/outbox-lease-e2e.sd` — lease, retry/backoff and dead-letter against
   SQLite, PostgreSQL and MySQL;
-- `tests/registry-e2e.sh` — registry, update and dataset query on the
+- `tests/registry-e2e.sd` — registry, update and dataset query on the
   metadata-only registry;
-- `tests/query-federation-e2e.sh` — read-only federated query, cross-provider
+- `tests/query-federation-e2e.sd` — read-only federated query, cross-provider
   filters, limit and authentication;
-- `tests/schema-evolution-e2e.sh` — column add, rename and drop through
+- `tests/schema-evolution-e2e.sd` — column add, rename and drop through
   provider, consumer and registry;
-- `tests/mtls-e2e.sh` — CA, server certificate, accepted client, missing
+- `tests/mtls-e2e.sd` — CA, server certificate, accepted client, missing
   certificate and wrong-CA client rejected;
-- `tests/rate-limit-cors-e2e.sh` — 429, limit headers, preflight and restricted
+- `tests/rate-limit-cors-e2e.sd` — 429, limit headers, preflight and restricted
   CORS;
-- `tests/federation-join-e2e.sh` — trust/rank, min_trust, inner/left join,
+- `tests/federation-join-e2e.sd` — trust/rank, min_trust, inner/left join,
   pushdown, count/sum and group_by;
-- `tests/grant-clock-e2e.ps1` — epoch wall clock and expired grant after a
+- `tests/grant-clock-e2e.sd` — epoch wall clock and expired grant after a
   provider restart on Windows;
-- `tests/mariadb-e2e.sh` — MariaDB 11 provider and consumer, central-first
+- `tests/mariadb-e2e.sd` — MariaDB 11 provider and consumer, central-first
   operation, CDC and sink;
-- `tests/edge-placement-e2e.sh` / `.ps1` — synced mirror serving an `edge`
+- `tests/edge-placement-e2e.sd` / `.ps1` — synced mirror serving an `edge`
   manifest, read-only snapshot/query, empty feed and write `501`;
-- `tests/cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) and `cdc-e2e.ps1` — triggers,
+- `tests/cdc-e2e.sd` (SQLite/PostgreSQL/MySQL) and `cdc-e2e.sd` — triggers,
   change-log sequence, upsert/update/delete and no replay;
-- `tests/daemon-e2e.sh` / `.ps1` — daemon with repeated cycles, mutation during
+- `tests/daemon-e2e.sd` / `.ps1` — daemon with repeated cycles, mutation during
   the run and incremental apply;
-- `tests/ed25519-e2e.sh` / `.ps1` — Ed25519 grants and events, wrong key,
+- `tests/ed25519-e2e.sd` / `.ps1` — Ed25519 grants and events, wrong key,
   tampered grant and consumer-signed outbox;
-- `tests/observability-e2e.sh` — request/route/latency metrics, readiness with
+- `tests/observability-e2e.sd` — request/route/latency metrics, readiness with
   an unavailable source, watermark/queries, providers/lag and outbox;
-- `tests/postgres-sink-e2e.sh`, `tests/mysql-sink-e2e.sh`;
-- `tests/generic-dataset-e2e.sh` — configured `catalog` dataset, `reference`
+- `tests/postgres-sink-e2e.sd`, `tests/mysql-sink-e2e.sd`;
+- `tests/generic-dataset-e2e.sd` — configured `catalog` dataset, `reference`
   manifest, snapshot/query, feed, registry and federation;
-- `tests/generic-cdc-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-table
+- `tests/generic-cdc-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-table
   change log/triggers, insert/update/delete and no replay;
-- `tests/generic-write-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` —
+- `tests/generic-write-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` —
   central-first operations on a generic dataset, idempotency,
   `expected_version`, delete, CDC, offline grant, allowlist and event limit;
-- `tests/manifest-signature-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` —
+- `tests/manifest-signature-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` —
   HMAC/Ed25519 manifest signature, sync with the right key, wrong key, missing
   manifest and `require_manifest_signature`;
-- `tests/public-read-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — public
+- `tests/public-read-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — public
   discovery, anonymous reads with `access=public`, 429 with `Retry-After`,
   write/metrics 401 and closed authenticated datasets;
-- `tests/checksum-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — batch checksum
+- `tests/checksum-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — batch checksum
   covers the body, corrupted snapshot rejected, `require_batch_checksum`, and
   backward-compatible batches without checksum;
-- `tests/oidc-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — API key and OIDC
+- `tests/oidc-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — API key and OIDC
   JWT paths, HS256/RS256 PEM/JWKS, array audience, expired token, wrong
   issuer/audience, tampered signature and JWT-authenticated write;
-- `tests/policy-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — column allowlist,
+- `tests/policy-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — column allowlist,
   tenant row filter on manifest/schema/snapshot/changes/query, hidden column
   rejection, two tenants, unfiltered provider, filtered consumer sync and
   read-only enforcement;
-- `tests/consumer-tools-e2e.sh` and `.ps1` — status before/after sync, feed lag
+- `tests/consumer-tools-e2e.sd` and `.ps1` — status before/after sync, feed lag
   after a provider mutation, verify success and failure (missing state, cursor
   ahead of watermark, missing sink column), outbox counts and compact;
-- `tests/structured-logs-e2e.sh` and `.ps1` — provider JSON log fields and
+- `tests/structured-logs-e2e.sd` and `.ps1` — provider JSON log fields and
   request-id echo, generated ids, operation id, 429 log, consumer success log,
   and consumer error log;
-- `tests/offline-status-e2e.sh` and `.ps1` — pending → syncing → confirmed,
+- `tests/offline-status-e2e.sd` and `.ps1` — pending → syncing → confirmed,
   future-deadline pending, provider rejection into `needs_review` (counted in
   `status`, shown by `outbox-show`, preserved by `compact`) and expired rows
   (not sent);
-- `tests/alerts-e2e.sh` and `.ps1` — lag/feed-expiry before sync, outbox pending,
+- `tests/alerts-e2e.sd` and `.ps1` — lag/feed-expiry before sync, outbox pending,
   dead (expired), needs_review and provider `/v1/metrics` alerts, each
   triggering and clearing, plus the structured alert log line;
-- `tests/local-write-e2e.sh` and `.ps1` — atomic commit, duplicate replay,
+- `tests/local-write-e2e.sd` and `.ps1` — atomic commit, duplicate replay,
   event-id conflict, invalid payload, forced outbox failure rolling back the
   record, update/delete and replay after flush;
-- `tests/grant-value-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-event
+- `tests/grant-value-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — per-event
   limit, cumulative limit, missing/invalid value, provider caps, accepted
   values, tampered limit and `used_value` accounting;
-- `tests/audit-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — issuance audit and
+- `tests/audit-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — issuance audit and
   `/v1/audit`, `grant.used`, `grant.rejected`, audit log lines, consumer
   start/end markers, active grant status and the audit listing;
-- `tests/sql-view-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — valid SELECT
+- `tests/sql-view-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — valid SELECT
   with literals/order/limit, clamps, anonymous rejection and refusal of
   DELETE, internal tables, multiple statements, functions and joins;
-- `tests/oidc-jwks-url-e2e.sh` (SQLite/PostgreSQL/MySQL) and `.ps1` — remote
+- `tests/oidc-jwks-url-e2e.sd` (SQLite/PostgreSQL/MySQL) and `.ps1` — remote
   JWKS fetch, valid remote key, tampered/other key rejection, unavailable URL
   and 404 URL with the API key still working.
 
@@ -250,63 +250,63 @@ streaming and per-route limit.
 ### Windows
 
 ```text
-pwsh -File tests/e2e.ps1                    => ok
-pwsh -File tests/cdc-e2e.ps1                => ok
-pwsh -File tests/daemon-e2e.ps1             => ok
-pwsh -File tests/edge-placement-e2e.ps1     => ok
-pwsh -File tests/ed25519-e2e.ps1            => ok
-pwsh -File tests/generic-cdc-e2e.ps1        => ok
-pwsh -File tests/generic-write-e2e.ps1      => ok
-pwsh -File tests/manifest-signature-e2e.ps1 => ok
-pwsh -File tests/public-read-e2e.ps1        => ok
-pwsh -File tests/checksum-e2e.ps1           => ok
-pwsh -File tests/oidc-e2e.ps1               => ok
-pwsh -File tests/policy-e2e.ps1             => ok
-pwsh -File tests/consumer-tools-e2e.ps1     => ok
-pwsh -File tests/structured-logs-e2e.ps1    => ok
-pwsh -File tests/offline-status-e2e.ps1     => ok
-pwsh -File tests/alerts-e2e.ps1             => ok
-pwsh -File tests/local-write-e2e.ps1        => ok
-pwsh -File tests/grant-value-e2e.ps1        => ok
-pwsh -File tests/audit-e2e.ps1              => ok
-pwsh -File tests/sql-view-e2e.ps1           => ok
-pwsh -File tests/oidc-jwks-url-e2e.ps1      => ok
+pwsh -File tests/e2e.sd                    => ok
+pwsh -File tests/cdc-e2e.sd                => ok
+pwsh -File tests/daemon-e2e.sd             => ok
+pwsh -File tests/edge-placement-e2e.sd     => ok
+pwsh -File tests/ed25519-e2e.sd            => ok
+pwsh -File tests/generic-cdc-e2e.sd        => ok
+pwsh -File tests/generic-write-e2e.sd      => ok
+pwsh -File tests/manifest-signature-e2e.sd => ok
+pwsh -File tests/public-read-e2e.sd        => ok
+pwsh -File tests/checksum-e2e.sd           => ok
+pwsh -File tests/oidc-e2e.sd               => ok
+pwsh -File tests/policy-e2e.sd             => ok
+pwsh -File tests/consumer-tools-e2e.sd     => ok
+pwsh -File tests/structured-logs-e2e.sd    => ok
+pwsh -File tests/offline-status-e2e.sd     => ok
+pwsh -File tests/alerts-e2e.sd             => ok
+pwsh -File tests/local-write-e2e.sd        => ok
+pwsh -File tests/grant-value-e2e.sd        => ok
+pwsh -File tests/audit-e2e.sd              => ok
+pwsh -File tests/sql-view-e2e.sd           => ok
+pwsh -File tests/oidc-jwks-url-e2e.sd      => ok
 ```
 
 ### Linux
 
 ```text
-bash tests/e2e.sh
-bash tests/cdc-e2e.sh sqlite|postgres|mysql
-bash tests/mariadb-e2e.sh
-bash tests/generic-dataset-e2e.sh
-bash tests/generic-cdc-e2e.sh sqlite|postgres|mysql
-bash tests/generic-write-e2e.sh sqlite|postgres|mysql
-bash tests/manifest-signature-e2e.sh sqlite|postgres|mysql
-bash tests/public-read-e2e.sh sqlite|postgres|mysql
-bash tests/checksum-e2e.sh sqlite|postgres|mysql
+bash tests/e2e.sd
+bash tests/cdc-e2e.sd sqlite|postgres|mysql
+bash tests/mariadb-e2e.sd
+bash tests/generic-dataset-e2e.sd
+bash tests/generic-cdc-e2e.sd sqlite|postgres|mysql
+bash tests/generic-write-e2e.sd sqlite|postgres|mysql
+bash tests/manifest-signature-e2e.sd sqlite|postgres|mysql
+bash tests/public-read-e2e.sd sqlite|postgres|mysql
+bash tests/checksum-e2e.sd sqlite|postgres|mysql
 => ok
 ```
 
 ### macOS arm64
 
 ```text
-bash tests/e2e.sh
-bash tests/generic-dataset-e2e.sh
-bash tests/generic-cdc-e2e.sh sqlite
-bash tests/generic-write-e2e.sh sqlite
-bash tests/manifest-signature-e2e.sh sqlite
-bash tests/public-read-e2e.sh sqlite
+bash tests/e2e.sd
+bash tests/generic-dataset-e2e.sd
+bash tests/generic-cdc-e2e.sd sqlite
+bash tests/generic-write-e2e.sd sqlite
+bash tests/manifest-signature-e2e.sd sqlite
+bash tests/public-read-e2e.sd sqlite
 => ok
 ```
 
 ### SQL CRUD (five phases)
 
 ```text
-bash tests/sql-crud-e2e.sh sqlite   => ok (sqlite sql-crud)
-bash tests/sql-crud-e2e.sh postgres => ok (postgres sql-crud)
-bash tests/sql-crud-e2e.sh mysql    => ok (mysql sql-crud)
-pwsh -File tests/sql-crud-e2e.ps1   => ok
+bash tests/sql-crud-e2e.sd sqlite   => ok (sqlite sql-crud)
+bash tests/sql-crud-e2e.sd postgres => ok (postgres sql-crud)
+bash tests/sql-crud-e2e.sd mysql    => ok (mysql sql-crud)
+pwsh -File tests/sql-crud-e2e.sd   => ok
 ```
 
 Covers /v1/exec (parameters, dialect, CRUD, RETURNING, WHERE guard, dangerous
@@ -321,10 +321,10 @@ when it is emitted before the provider handlers.
 ### Domain handler `item.adjust`
 
 ```text
-bash tests/item-adjust-e2e.sh sqlite   => ok (sqlite item-adjust)
-bash tests/item-adjust-e2e.sh postgres => ok (postgres item-adjust)
-bash tests/item-adjust-e2e.sh mysql    => ok (mysql item-adjust)
-pwsh -File tests/item-adjust-e2e.ps1   => ok
+bash tests/item-adjust-e2e.sd sqlite   => ok (sqlite item-adjust)
+bash tests/item-adjust-e2e.sd postgres => ok (postgres item-adjust)
+bash tests/item-adjust-e2e.sd mysql    => ok (mysql item-adjust)
+pwsh -File tests/item-adjust-e2e.sd   => ok
 ```
 
 `POST /v1/operations` with `type=item.adjust` applies a signed decimal delta to
@@ -335,7 +335,7 @@ consumer `local-write` path understands the handler.
 ### Non-materialized snapshots
 
 ```text
-bash tests/snapshot-stream-e2e.sh /root/seedlang/.build/seedc
+bash tests/snapshot-stream-e2e.sd /root/seedlang/.build/seedc
 => ok (snapshot stream)
 ```
 
@@ -346,7 +346,7 @@ body independently, checks the >10 MiB page and confirms the consumer syncs it.
 ### Multi-dataset federation
 
 ```text
-bash tests/federation-multi-e2e.sh /root/seedlang/.build/seedc
+bash tests/federation-multi-e2e.sd /root/seedlang/.build/seedc
 => ok
 ```
 
@@ -358,10 +358,10 @@ sources.
 ### Remote JWKS
 
 ```text
-bash tests/oidc-jwks-url-e2e.sh sqlite   => ok (sqlite jwks-url)
-bash tests/oidc-jwks-url-e2e.sh postgres => ok (postgres jwks-url)
-bash tests/oidc-jwks-url-e2e.sh mysql    => ok (mysql jwks-url)
-pwsh -File tests/oidc-jwks-url-e2e.ps1   => ok
+bash tests/oidc-jwks-url-e2e.sd sqlite   => ok (sqlite jwks-url)
+bash tests/oidc-jwks-url-e2e.sd postgres => ok (postgres jwks-url)
+bash tests/oidc-jwks-url-e2e.sd mysql    => ok (mysql jwks-url)
+pwsh -File tests/oidc-jwks-url-e2e.sd   => ok
 ```
 
 `oidc_jwks_url` is fetched at startup; the RSA key is selected for RS256. A
@@ -371,10 +371,10 @@ unavailable or 404 URL leaves JWTs rejected while the API key still works.
 ### Read-only SQL
 
 ```text
-bash tests/sql-view-e2e.sh sqlite   => ok (sqlite sql-view)
-bash tests/sql-view-e2e.sh postgres => ok (postgres sql-view)
-bash tests/sql-view-e2e.sh mysql    => ok (mysql sql-view)
-pwsh -File tests/sql-view-e2e.ps1   => ok
+bash tests/sql-view-e2e.sd sqlite   => ok (sqlite sql-view)
+bash tests/sql-view-e2e.sd postgres => ok (postgres sql-view)
+bash tests/sql-view-e2e.sd mysql    => ok (mysql sql-view)
+pwsh -File tests/sql-view-e2e.sd   => ok
 ```
 
 `POST /v1/sql` accepts one SELECT over the configured published table/view,
@@ -385,10 +385,10 @@ tables are refused before execution.
 ### Contingency audit
 
 ```text
-bash tests/audit-e2e.sh sqlite   => ok (sqlite audit)
-bash tests/audit-e2e.sh postgres => ok (postgres audit)
-bash tests/audit-e2e.sh mysql    => ok (mysql audit)
-pwsh -File tests/audit-e2e.ps1   => ok
+bash tests/audit-e2e.sd sqlite   => ok (sqlite audit)
+bash tests/audit-e2e.sd postgres => ok (postgres audit)
+bash tests/audit-e2e.sd mysql    => ok (mysql audit)
+pwsh -File tests/audit-e2e.sd   => ok
 ```
 
 The provider records `grant.issued`, `grant.used` and `grant.rejected`; the
@@ -399,10 +399,10 @@ emits a structured audit log line.
 ### Grant value limits
 
 ```text
-bash tests/grant-value-e2e.sh sqlite   => ok (sqlite grant-value)
-bash tests/grant-value-e2e.sh postgres => ok (postgres grant-value)
-bash tests/grant-value-e2e.sh mysql    => ok (mysql grant-value)
-pwsh -File tests/grant-value-e2e.ps1   => ok
+bash tests/grant-value-e2e.sd sqlite   => ok (sqlite grant-value)
+bash tests/grant-value-e2e.sd postgres => ok (postgres grant-value)
+bash tests/grant-value-e2e.sd mysql    => ok (mysql grant-value)
+pwsh -File tests/grant-value-e2e.sd   => ok
 ```
 
 Grants carry `max_value` and `max_total_value` in cents internally. Ingestion
@@ -414,10 +414,10 @@ limit invalidates the grant signature.
 ### Atomic local write
 
 ```text
-bash tests/local-write-e2e.sh /root/seedlang/.build/seedc
+bash tests/local-write-e2e.sd /root/seedlang/.build/seedc
 => ok (local write)
 
-pwsh -File tests/local-write-e2e.ps1
+pwsh -File tests/local-write-e2e.sd
 => ok
 ```
 
@@ -429,10 +429,10 @@ no-op duplicate, and the same id with a different payload fails with
 ### Alerts
 
 ```text
-bash tests/alerts-e2e.sh /root/seedlang/.build/seedc
+bash tests/alerts-e2e.sd /root/seedlang/.build/seedc
 => ok (alerts)
 
-pwsh -File tests/alerts-e2e.ps1
+pwsh -File tests/alerts-e2e.sd
 => ok
 ```
 
@@ -444,10 +444,10 @@ a new sync refreshes the feed age.
 ### Offline statuses
 
 ```text
-bash tests/offline-status-e2e.sh /root/seedlang/.build/seedc
+bash tests/offline-status-e2e.sd /root/seedlang/.build/seedc
 => ok (offline statuses)
 
-pwsh -File tests/offline-status-e2e.ps1
+pwsh -File tests/offline-status-e2e.sd
 => ok
 ```
 
@@ -460,10 +460,10 @@ flush.
 ### Structured logs
 
 ```text
-bash tests/structured-logs-e2e.sh /root/seedlang/.build/seedc
+bash tests/structured-logs-e2e.sd /root/seedlang/.build/seedc
 => ok (structured logs)
 
-pwsh -File tests/structured-logs-e2e.ps1
+pwsh -File tests/structured-logs-e2e.sd
 => ok
 ```
 
@@ -474,10 +474,10 @@ per sync with `cursor`, `watermark`, `latency_ms` and an error code on failure.
 ### Consumer status, verify and compact
 
 ```text
-bash tests/consumer-tools-e2e.sh /root/seedlang/.build/seedc
+bash tests/consumer-tools-e2e.sd /root/seedlang/.build/seedc
 => ok (consumer tools)
 
-pwsh -File tests/consumer-tools-e2e.ps1
+pwsh -File tests/consumer-tools-e2e.sd
 => ok
 ```
 
@@ -489,10 +489,10 @@ rows and leaves pending/inflight/dead entries.
 ### Row and column policies
 
 ```text
-bash tests/policy-e2e.sh sqlite   => ok (sqlite policy)
-bash tests/policy-e2e.sh postgres => ok (postgres policy)
-bash tests/policy-e2e.sh mysql    => ok (mysql policy)
-pwsh -File tests/policy-e2e.ps1   => ok
+bash tests/policy-e2e.sd sqlite   => ok (sqlite policy)
+bash tests/policy-e2e.sd postgres => ok (postgres policy)
+bash tests/policy-e2e.sd mysql    => ok (mysql policy)
+pwsh -File tests/policy-e2e.sd   => ok
 ```
 
 A provider with `expose_column`/`tenant_column`/`tenant_value` publishes only
@@ -503,10 +503,10 @@ Policy datasets are read-only and must expose `id` and `version`.
 ### OIDC
 
 ```text
-bash tests/oidc-e2e.sh sqlite   => ok (sqlite oidc)
-bash tests/oidc-e2e.sh postgres => ok (postgres oidc)
-bash tests/oidc-e2e.sh mysql    => ok (mysql oidc)
-pwsh -File tests/oidc-e2e.ps1   => ok
+bash tests/oidc-e2e.sd sqlite   => ok (sqlite oidc)
+bash tests/oidc-e2e.sd postgres => ok (postgres oidc)
+bash tests/oidc-e2e.sd mysql    => ok (mysql oidc)
+pwsh -File tests/oidc-e2e.sd   => ok
 ```
 
 The provider accepts `Authorization: Bearer <API key>` or a JWT signed with
@@ -517,10 +517,10 @@ accepts JWT-authenticated writes.
 ### Batch checksums
 
 ```text
-bash tests/checksum-e2e.sh sqlite   => ok (sqlite checksum)
-bash tests/checksum-e2e.sh postgres => ok (postgres checksum)
-bash tests/checksum-e2e.sh mysql    => ok (mysql checksum)
-pwsh -File tests/checksum-e2e.ps1   => ok
+bash tests/checksum-e2e.sd sqlite   => ok (sqlite checksum)
+bash tests/checksum-e2e.sd postgres => ok (postgres checksum)
+bash tests/checksum-e2e.sd mysql    => ok (mysql checksum)
+pwsh -File tests/checksum-e2e.sd   => ok
 ```
 
 The provider appends `"checksum"` to every snapshot/change body. The consumer
@@ -532,8 +532,8 @@ row or strips the checksum proves both the rejection and the
 ### Public reads and discovery
 
 ```text
-bash tests/public-read-e2e.sh sqlite|postgres|mysql => ok
-pwsh -File tests/public-read-e2e.ps1                => ok
+bash tests/public-read-e2e.sd sqlite|postgres|mysql => ok
+pwsh -File tests/public-read-e2e.sd                => ok
 ```
 
 `/.well-known/dbmesh.json` answers without a token; `access=public` opens
@@ -543,8 +543,8 @@ operations/metrics stay 401.
 ### Manifest signatures
 
 ```text
-bash tests/manifest-signature-e2e.sh sqlite|postgres|mysql => ok
-pwsh -File tests/manifest-signature-e2e.ps1                => ok
+bash tests/manifest-signature-e2e.sd sqlite|postgres|mysql => ok
+pwsh -File tests/manifest-signature-e2e.sd                => ok
 ```
 
 Wrong keys fail with `MANIFEST_SIGNATURE_INVALID`; requiring a signature without
@@ -553,8 +553,8 @@ one fails with `MANIFEST_SIGNATURE_REQUIRED`/`UNAVAILABLE`.
 ### Generic dataset writes
 
 ```text
-bash tests/generic-write-e2e.sh sqlite|postgres|mysql => ok
-pwsh -File tests/generic-write-e2e.ps1                => ok
+bash tests/generic-write-e2e.sd sqlite|postgres|mysql => ok
+pwsh -File tests/generic-write-e2e.sd                => ok
 ```
 
 A `catalog` dataset with `write_mode=central-first` accepts
@@ -564,9 +564,9 @@ writes the matching CDC entry and issues per-operation offline grants.
 ### PostgreSQL/MySQL/MariaDB
 
 ```text
-bash tests/postgres-ops-e2e.sh
-bash tests/mysql-ops-e2e.sh
-bash tests/mariadb-e2e.sh
+bash tests/postgres-ops-e2e.sd
+bash tests/mysql-ops-e2e.sd
+bash tests/mariadb-e2e.sd
 => ok
 ```
 

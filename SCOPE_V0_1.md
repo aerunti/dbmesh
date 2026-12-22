@@ -113,19 +113,19 @@ column=version|int64
 
 ## 0.1 acceptance criteria
 
-- `tests/e2e.sh`/`e2e.ps1` green on Linux, Windows and macOS arm64.
-- `tests/generic-dataset-e2e.sh`, `generic-cdc-e2e.sh`, `generic-write-e2e.sh`,
-  `manifest-signature-e2e.sh`, `public-read-e2e.sh`, `checksum-e2e.sh`,
-  `oidc-e2e.sh`, `policy-e2e.sh`, `consumer-tools-e2e.sh` and
-  `structured-logs-e2e.sh`, `offline-status-e2e.sh` (including `needs_review`)
-  `alerts-e2e.sh`, `local-write-e2e.sh`, `grant-value-e2e.sh` and
-  `audit-e2e.sh`, `sql-view-e2e.sh`, `oidc-jwks-url-e2e.sh` and
-  `federation-multi-e2e.sh`, `snapshot-stream-e2e.sh`, `item-adjust-e2e.sh` and
-  `sql-crud-e2e.sh`
+- `tests/e2e.sd`/`e2e.sd` green on Linux, Windows and macOS arm64.
+- `tests/generic-dataset-e2e.sd`, `generic-cdc-e2e.sd`, `generic-write-e2e.sd`,
+  `manifest-signature-e2e.sd`, `public-read-e2e.sd`, `checksum-e2e.sd`,
+  `oidc-e2e.sd`, `policy-e2e.sd`, `consumer-tools-e2e.sd` and
+  `structured-logs-e2e.sd`, `offline-status-e2e.sd` (including `needs_review`)
+  `alerts-e2e.sd`, `local-write-e2e.sd`, `grant-value-e2e.sd` and
+  `audit-e2e.sd`, `sql-view-e2e.sd`, `oidc-jwks-url-e2e.sd` and
+  `federation-multi-e2e.sd`, `snapshot-stream-e2e.sd`, `item-adjust-e2e.sd` and
+  `sql-crud-e2e.sd`
   green on Linux (SQLite/PostgreSQL/MySQL) and macOS; the matching `.ps1` suites
   on Windows.
-- `tests/cdc-e2e.sh` green on SQLite, PostgreSQL and MySQL.
-- `tests/mariadb-e2e.sh` green.
+- `tests/cdc-e2e.sd` green on SQLite, PostgreSQL and MySQL.
+- `tests/mariadb-e2e.sd` green.
 
 Items outside the scope above require a product decision and a new scope
 document before entering a release.

@@ -120,13 +120,13 @@ default for the Windows executable; for cross builds it is required.
 The full smoke test (provider, sync and snapshot) is the E2E suite:
 
 ```sh
-bash tests/e2e.sh "$(command -v seedc)"
+bash tests/e2e.sd "$(command -v seedc)"
 ```
 
 Windows:
 
 ```powershell
-pwsh -File tests/e2e.ps1 -Seedc (Get-Command seedc.exe).Source
+pwsh -File tests/e2e.sd -Seedc (Get-Command seedc.exe).Source
 ```
 
 ## 6. Databases for integration tests
@@ -135,14 +135,14 @@ The E2E suites expect local servers:
 
 | Test | Server |
 |---|---|
-| `postgres-e2e.sh`, `postgres-ops-e2e.sh`, `postgres-sink-e2e.sh`, `item-adjust-e2e.sh postgres` | PostgreSQL on `127.0.0.1:5432`, user `seed`, password `seed`, database `seed` |
-| `mysql-e2e.sh`, `mysql-ops-e2e.sh`, `mysql-sink-e2e.sh`, `item-adjust-e2e.sh mysql` | MySQL on `127.0.0.1:3307` |
-| `mariadb-e2e.sh` | MariaDB 11 on `127.0.0.1:3308` |
-| `cdc-e2e.sh postgres|mysql` | the servers above |
-| `generic-cdc-e2e.sh`, `generic-write-e2e.sh`, `manifest-signature-e2e.sh`, `public-read-e2e.sh` (postgres/mysql) | the servers above |
-| `checksum-e2e.sh`, `oidc-e2e.sh`, `policy-e2e.sh` (postgres/mysql) | the servers above |
-| `consumer-tools-e2e.sh`, `structured-logs-e2e.sh`, `offline-status-e2e.sh`, `alerts-e2e.sh`, `local-write-e2e.sh`, `snapshot-stream-e2e.sh` | SQLite only (no server) |
-| `grant-value-e2e.sh`, `audit-e2e.sh`, `sql-view-e2e.sh`, `oidc-jwks-url-e2e.sh`, `sql-crud-e2e.sh` (postgres/mysql) | the servers above |
+| `postgres-e2e.sd`, `postgres-ops-e2e.sd`, `postgres-sink-e2e.sd`, `item-adjust-e2e.sd postgres` | PostgreSQL on `127.0.0.1:5432`, user `seed`, password `seed`, database `seed` |
+| `mysql-e2e.sd`, `mysql-ops-e2e.sd`, `mysql-sink-e2e.sd`, `item-adjust-e2e.sd mysql` | MySQL on `127.0.0.1:3307` |
+| `mariadb-e2e.sd` | MariaDB 11 on `127.0.0.1:3308` |
+| `cdc-e2e.sd postgres|mysql` | the servers above |
+| `generic-cdc-e2e.sd`, `generic-write-e2e.sd`, `manifest-signature-e2e.sd`, `public-read-e2e.sd` (postgres/mysql) | the servers above |
+| `checksum-e2e.sd`, `oidc-e2e.sd`, `policy-e2e.sd` (postgres/mysql) | the servers above |
+| `consumer-tools-e2e.sd`, `structured-logs-e2e.sd`, `offline-status-e2e.sd`, `alerts-e2e.sd`, `local-write-e2e.sd`, `snapshot-stream-e2e.sd` | SQLite only (no server) |
+| `grant-value-e2e.sd`, `audit-e2e.sd`, `sql-view-e2e.sd`, `oidc-jwks-url-e2e.sd`, `sql-crud-e2e.sd` (postgres/mysql) | the servers above |
 
 Example with containers:
 

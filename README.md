@@ -199,95 +199,95 @@ Registry:
 Each feature has its own E2E suite under `tests/`. The main ones:
 
 ```sh
-bash tests/e2e.sh /path/to/seedc
-bash tests/stream-e2e.sh /path/to/seedc
-bash tests/snapshot-stream-e2e.sh /path/to/seedc
-bash tests/cdc-e2e.sh sqlite /path/to/seedc
-bash tests/cdc-e2e.sh postgres /path/to/seedc
-bash tests/cdc-e2e.sh mysql /path/to/seedc
-bash tests/generic-dataset-e2e.sh /path/to/seedc
-bash tests/generic-cdc-e2e.sh sqlite /path/to/seedc
-bash tests/generic-cdc-e2e.sh postgres /path/to/seedc
-bash tests/generic-cdc-e2e.sh mysql /path/to/seedc
-bash tests/generic-write-e2e.sh sqlite /path/to/seedc
-bash tests/generic-write-e2e.sh postgres /path/to/seedc
-bash tests/generic-write-e2e.sh mysql /path/to/seedc
-bash tests/manifest-signature-e2e.sh sqlite /path/to/seedc
-bash tests/manifest-signature-e2e.sh postgres /path/to/seedc
-bash tests/manifest-signature-e2e.sh mysql /path/to/seedc
-bash tests/public-read-e2e.sh sqlite /path/to/seedc
-bash tests/public-read-e2e.sh postgres /path/to/seedc
-bash tests/public-read-e2e.sh mysql /path/to/seedc
-bash tests/checksum-e2e.sh sqlite /path/to/seedc
-bash tests/checksum-e2e.sh postgres /path/to/seedc
-bash tests/checksum-e2e.sh mysql /path/to/seedc
-bash tests/oidc-e2e.sh sqlite /path/to/seedc
-bash tests/oidc-e2e.sh postgres /path/to/seedc
-bash tests/oidc-e2e.sh mysql /path/to/seedc
-bash tests/policy-e2e.sh sqlite /path/to/seedc
-bash tests/policy-e2e.sh postgres /path/to/seedc
-bash tests/policy-e2e.sh mysql /path/to/seedc
-bash tests/consumer-tools-e2e.sh /path/to/seedc
-bash tests/structured-logs-e2e.sh /path/to/seedc
-bash tests/offline-status-e2e.sh /path/to/seedc
-bash tests/alerts-e2e.sh /path/to/seedc
-bash tests/local-write-e2e.sh /path/to/seedc
-bash tests/grant-value-e2e.sh sqlite /path/to/seedc
-bash tests/grant-value-e2e.sh postgres /path/to/seedc
-bash tests/grant-value-e2e.sh mysql /path/to/seedc
-bash tests/audit-e2e.sh sqlite /path/to/seedc
-bash tests/audit-e2e.sh postgres /path/to/seedc
-bash tests/audit-e2e.sh mysql /path/to/seedc
-bash tests/sql-view-e2e.sh sqlite /path/to/seedc
-bash tests/sql-view-e2e.sh postgres /path/to/seedc
-bash tests/sql-view-e2e.sh mysql /path/to/seedc
-bash tests/sql-crud-e2e.sh sqlite /path/to/seedc
-bash tests/sql-crud-e2e.sh postgres /path/to/seedc
-bash tests/sql-crud-e2e.sh mysql /path/to/seedc
-bash tests/oidc-jwks-url-e2e.sh sqlite /path/to/seedc
-bash tests/oidc-jwks-url-e2e.sh postgres /path/to/seedc
-bash tests/oidc-jwks-url-e2e.sh mysql /path/to/seedc
-bash tests/mariadb-e2e.sh /path/to/seedc
-bash tests/outbox-lease-e2e.sh sqlite /path/to/seedc
-bash tests/registry-e2e.sh /path/to/seedc
-bash tests/query-federation-e2e.sh /path/to/seedc
-bash tests/federation-join-e2e.sh /path/to/seedc
-bash tests/federation-multi-e2e.sh /path/to/seedc
-bash tests/schema-evolution-e2e.sh /path/to/seedc
-bash tests/mtls-e2e.sh /path/to/seedc
-bash tests/observability-e2e.sh /path/to/seedc
-bash tests/rate-limit-cors-e2e.sh /path/to/seedc
-bash tests/daemon-e2e.sh /path/to/seedc
-bash tests/edge-placement-e2e.sh /path/to/seedc
-bash tests/ed25519-e2e.sh /path/to/seedc
-bash tests/item-adjust-e2e.sh sqlite /path/to/seedc
-bash tests/item-adjust-e2e.sh postgres /path/to/seedc
-bash tests/item-adjust-e2e.sh mysql /path/to/seedc
+bash tests/e2e.sd /path/to/seedc
+bash tests/stream-e2e.sd /path/to/seedc
+bash tests/snapshot-stream-e2e.sd /path/to/seedc
+bash tests/cdc-e2e.sd sqlite /path/to/seedc
+bash tests/cdc-e2e.sd postgres /path/to/seedc
+bash tests/cdc-e2e.sd mysql /path/to/seedc
+bash tests/generic-dataset-e2e.sd /path/to/seedc
+bash tests/generic-cdc-e2e.sd sqlite /path/to/seedc
+bash tests/generic-cdc-e2e.sd postgres /path/to/seedc
+bash tests/generic-cdc-e2e.sd mysql /path/to/seedc
+bash tests/generic-write-e2e.sd sqlite /path/to/seedc
+bash tests/generic-write-e2e.sd postgres /path/to/seedc
+bash tests/generic-write-e2e.sd mysql /path/to/seedc
+bash tests/manifest-signature-e2e.sd sqlite /path/to/seedc
+bash tests/manifest-signature-e2e.sd postgres /path/to/seedc
+bash tests/manifest-signature-e2e.sd mysql /path/to/seedc
+bash tests/public-read-e2e.sd sqlite /path/to/seedc
+bash tests/public-read-e2e.sd postgres /path/to/seedc
+bash tests/public-read-e2e.sd mysql /path/to/seedc
+bash tests/checksum-e2e.sd sqlite /path/to/seedc
+bash tests/checksum-e2e.sd postgres /path/to/seedc
+bash tests/checksum-e2e.sd mysql /path/to/seedc
+bash tests/oidc-e2e.sd sqlite /path/to/seedc
+bash tests/oidc-e2e.sd postgres /path/to/seedc
+bash tests/oidc-e2e.sd mysql /path/to/seedc
+bash tests/policy-e2e.sd sqlite /path/to/seedc
+bash tests/policy-e2e.sd postgres /path/to/seedc
+bash tests/policy-e2e.sd mysql /path/to/seedc
+bash tests/consumer-tools-e2e.sd /path/to/seedc
+bash tests/structured-logs-e2e.sd /path/to/seedc
+bash tests/offline-status-e2e.sd /path/to/seedc
+bash tests/alerts-e2e.sd /path/to/seedc
+bash tests/local-write-e2e.sd /path/to/seedc
+bash tests/grant-value-e2e.sd sqlite /path/to/seedc
+bash tests/grant-value-e2e.sd postgres /path/to/seedc
+bash tests/grant-value-e2e.sd mysql /path/to/seedc
+bash tests/audit-e2e.sd sqlite /path/to/seedc
+bash tests/audit-e2e.sd postgres /path/to/seedc
+bash tests/audit-e2e.sd mysql /path/to/seedc
+bash tests/sql-view-e2e.sd sqlite /path/to/seedc
+bash tests/sql-view-e2e.sd postgres /path/to/seedc
+bash tests/sql-view-e2e.sd mysql /path/to/seedc
+bash tests/sql-crud-e2e.sd sqlite /path/to/seedc
+bash tests/sql-crud-e2e.sd postgres /path/to/seedc
+bash tests/sql-crud-e2e.sd mysql /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sd sqlite /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sd postgres /path/to/seedc
+bash tests/oidc-jwks-url-e2e.sd mysql /path/to/seedc
+bash tests/mariadb-e2e.sd /path/to/seedc
+bash tests/outbox-lease-e2e.sd sqlite /path/to/seedc
+bash tests/registry-e2e.sd /path/to/seedc
+bash tests/query-federation-e2e.sd /path/to/seedc
+bash tests/federation-join-e2e.sd /path/to/seedc
+bash tests/federation-multi-e2e.sd /path/to/seedc
+bash tests/schema-evolution-e2e.sd /path/to/seedc
+bash tests/mtls-e2e.sd /path/to/seedc
+bash tests/observability-e2e.sd /path/to/seedc
+bash tests/rate-limit-cors-e2e.sd /path/to/seedc
+bash tests/daemon-e2e.sd /path/to/seedc
+bash tests/edge-placement-e2e.sd /path/to/seedc
+bash tests/ed25519-e2e.sd /path/to/seedc
+bash tests/item-adjust-e2e.sd sqlite /path/to/seedc
+bash tests/item-adjust-e2e.sd postgres /path/to/seedc
+bash tests/item-adjust-e2e.sd mysql /path/to/seedc
 ```
 
 Windows:
 
 ```powershell
-pwsh -File tests/e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/cdc-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/generic-cdc-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/generic-write-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/manifest-signature-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/public-read-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/checksum-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/oidc-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/policy-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/consumer-tools-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/structured-logs-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/offline-status-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/alerts-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/local-write-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/grant-value-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/audit-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/sql-view-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/sql-crud-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/oidc-jwks-url-e2e.ps1 -Seedc C:\path\seedc.exe
-pwsh -File tests/edge-placement-e2e.ps1 -Seedc C:\path\seedc.exe
+pwsh -File tests/e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/cdc-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/generic-cdc-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/generic-write-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/manifest-signature-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/public-read-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/checksum-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/oidc-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/policy-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/consumer-tools-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/structured-logs-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/offline-status-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/alerts-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/local-write-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/grant-value-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/audit-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/sql-view-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/sql-crud-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/oidc-jwks-url-e2e.sd -Seedc C:\path\seedc.exe
+pwsh -File tests/edge-placement-e2e.sd -Seedc C:\path\seedc.exe
 ```
 
 PostgreSQL/MySQL/MariaDB tests expect local servers and create/drop tables; see

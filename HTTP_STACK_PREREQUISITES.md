@@ -31,8 +31,8 @@ Completed in `seed-libs/http`:
     explicit resolver on any target;
   - `net_resolve`/`net_resolve6`.
 
-P0-P5 gates covered by `dbmesh/tests/e2e.ps1` (Windows) and `e2e.sh`
-(Linux/macOS), `dbmesh/tests/stream-e2e.ps1|sh`,
+P0-P5 gates covered by `dbmesh/tests/e2e.sd` (Windows) and `e2e.sd`
+(Linux/macOS), `dbmesh/tests/stream-e2e.sd|sh`,
 `libs/http/tests/http_tls.sh`, `http_stream.sh`, `net/tests/net_hostname.sh|ps1`
 and `net/tests/net_dns_wire.sh`:
 
