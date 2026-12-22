@@ -1,0 +1,70 @@
+#!/usr/bin/env seed
+// Continuous sync daemon: repeated snapshot/feed cycles pick up later changes
+// (replaces daemon-e2e.sd and daemon-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn count_cycle_lines(text: string) -> int {
+  let lines = ts_split_lines(text);
+  let count = 0;
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if text_contains(line, "daemon cycle ") && text_contains(line, " ok") {
+      count = count + 1;
+    }
+    i = i + 1;
+  }
+  return count;
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-daemon-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let p_out = ts_path("provider.out");
+  let d_out = ts_path("daemon.out");
+  let port = ts_free_port(18590);
+  let port_text = str(port);
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + port_text +
+    "\ntoken=secret\n");
+  ts_write(s_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + port_text +
+    "\ntoken=secret\nsync_interval_ms=400\nsync_max_cycles=8\n");
+  let pid = ts_start_provider(exe, p_conf, p_out);
+  let _p = pid;
+  let daemon_args = List[string]();
+  push(ref daemon_args, exe); push(ref daemon_args, "sync-daemon");
+  push(ref daemon_args, s_conf);
+  let daemon_pid = 0;
+  ts_spawn(daemon_args, "", ts_empty_env(), d_out, ref daemon_pid);
+  ts_pid2(daemon_pid);
+  sleep_ms(1000);
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, src);
+  let ignored_mutate = ts_exe(exe, r, "", "mutate");
+  let daemon_rc = proc_wait_timeout(daemon_pid, 60000);
+  ts_clear_pid2();
+  ts_require(daemon_rc == 0, "daemon exited with status " + str(daemon_rc));
+  let d_text = ts_read_or(d_out, "");
+  ts_require_contains(d_text, "daemon stopped after 8 cycles", "daemon log");
+  let cycles = count_cycle_lines(d_text);
+  ts_require(cycles >= 5, "daemon cycles below 5: " + str(cycles));
+  r = List[string]();
+  push(ref r, "dump-config"); push(ref r, s_conf);
+  let dump = ts_exe(exe, r, "", "dump config");
+  ts_require_line(dump, "2|beta-v2|22.00|3", "daemon updated row");
+  ts_require_line(dump, "3|gamma|30.00|4", "daemon inserted row");
+  ts_require_no_line_prefix(dump, "1|", "daemon did not apply delete");
+  ts_cleanup();
+  print("ok");
+}

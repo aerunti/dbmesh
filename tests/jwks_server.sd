@@ -1,0 +1,88 @@
+#!/usr/bin/env seed
+// Tiny static HTTP server for oidc-jwks-url-e2e: serves one file at
+// /jwks.json (200), 404 otherwise. Usage: jwks_server.sd FILE PORT
+
+import "std.os";
+
+fn find_at(text: string, needle: string) -> int {
+  let i = 0;
+  while i + len(needle) <= len(text) {
+    let j = 0;
+    while j < len(needle) && byte_at(text, i + j) == byte_at(needle, j) { j = j + 1; }
+    if j == len(needle) { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+
+fn write_all(ref socket: file, data: string) {
+  let written = 0;
+  let guard = 0;
+  while written < len(data) && guard < 100000 {
+    match net_try_write(socket, data[written .. len(data)]) {
+      Result.Ok(n) => {
+        if n <= 0 { return; }
+        written = written + n;
+      }
+      Result.Err(_) => { return; }
+    }
+    guard = guard + 1;
+  }
+}
+
+fn handle(client: file, file_path: string) {
+  let sock = client;
+  let req = "";
+  let guard = 0;
+  while guard < 64 && find_at(req, "\r\n\r\n") < 0 {
+    let chunk = net_read(sock, 65536);
+    if len(chunk) == 0 { break; }
+    req = req + chunk;
+    guard = guard + 1;
+  }
+  let line_end = find_at(req, "\r\n");
+  let first = req;
+  if line_end >= 0 { first = req[0 .. line_end]; }
+  let target = "";
+  let sp1 = find_at(first, " ");
+  if sp1 >= 0 {
+    let rest = first[sp1 + 1 .. len(first)];
+    let sp2 = find_at(rest, " ");
+    if sp2 >= 0 { target = rest[0 .. sp2]; }
+  }
+  let q = find_at(target, "?");
+  if q >= 0 { target = target[0 .. q]; }
+  if target == "/jwks.json" && file_exists(file_path) {
+    let body = read_file(file_path);
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+      str(len(body)) + "\r\nConnection: close\r\n\r\n";
+    write_all(ref sock, head + body);
+  } else {
+    let body = "not found";
+    let head = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: " +
+      str(len(body)) + "\r\nConnection: close\r\n\r\n";
+    write_all(ref sock, head + body);
+  }
+  close(sock);
+}
+
+fn main() {
+  let a = args();
+  if len(a) != 2 { die("usage: jwks_server.sd FILE PORT"); }
+  let file_path = get(ref a, 0);
+  let port = int(get(ref a, 1));
+  let addr = buffer(4);
+  addr[0] = 127;
+  addr[3] = 1;
+  match net_listen(addr, port) {
+    Result.Err(error) => { die("listen failed: " + error); }
+    Result.Ok(listener) => {
+      while true {
+        match net_accept(listener) {
+          Result.Ok(client) => { handle(client, file_path); }
+          Result.Err(_) => { }
+        }
+      }
+    }
+  }
+}

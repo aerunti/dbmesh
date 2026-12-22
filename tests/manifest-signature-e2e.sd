@@ -1,0 +1,111 @@
+#!/usr/bin/env seed
+// Manifest signing (HMAC-SHA256 and Ed25519) and consumer verification
+// (replaces manifest-signature-e2e.sd and manifest-signature-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn provider_conf(keys: string, port: int, extra: string) -> string {
+  return keys + "\nport=" + str(port) + "\ntoken=secret\n" + extra + "\n";
+}
+
+fn sink_conf(sink: string, port: int, extra: string) -> string {
+  return "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret\n" + extra + "\n";
+}
+
+fn sync_ok(exe: string, conf: string) {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "sync-config"); push(ref a, conf);
+  let out = "";
+  let err = "";
+  let code = 0;
+  ts_run(a, "", ref out, ref err, ref code);
+  let text = out + err;
+  ts_require(code == 0, "sync failed: " + text);
+  ts_require_contains(text, "sync ok", "sync result");
+  let d = List[string]();
+  push(ref d, "dump-config"); push(ref d, conf);
+  let dump = ts_exe(exe, d, "", "dump config");
+  ts_require_line(dump, "1|alpha|10.00|1", "sync row");
+}
+
+fn sync_fails(exe: string, conf: string, want: string) {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "sync-config"); push(ref a, conf);
+  let out = "";
+  let err = "";
+  let code = 0;
+  ts_run(a, "", ref out, ref err, ref code);
+  ts_require_contains(out + err, want, "sync rejection");
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-manifest-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+
+  let port = ts_free_port(18740);
+  ts_write(conf, provider_conf(keys, port, "grant_secret=manifest-secret"));
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let manifest = ts_curl(auth, "http://127.0.0.1:" + str(port) + "/v1/manifest");
+  ts_require_contains(manifest, "\"signature\":\"", "HMAC manifest signature");
+  let sig = ts_json_string(manifest, "signature");
+  ts_require_eq(str(len(sig)), "64", "HMAC signature length");
+  let sconf = ts_path("sink.conf");
+  ts_write(sconf, sink_conf(ts_path("sink-good.db"), port, "grant_secret=manifest-secret"));
+  sync_ok(exe, sconf);
+  ts_write(sconf, sink_conf(ts_path("sink-bad.db"), port, "grant_secret=wrong-secret"));
+  sync_fails(exe, sconf, "MANIFEST_SIGNATURE_INVALID");
+  ts_write(sconf, sink_conf(ts_path("sink-req.db"), port, "require_manifest_signature=1"));
+  sync_fails(exe, sconf, "MANIFEST_SIGNATURE_UNAVAILABLE");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  ts_write(conf, provider_conf(keys, port, ""));
+  pid = ts_start_provider(exe, conf, out_log);
+  let _p2 = pid;
+  let plain = ts_curl(auth, "http://127.0.0.1:" + str(port) + "/v1/manifest");
+  ts_require_not_contains(plain, "\"signature\"", "unsigned provider emitted signature");
+  ts_write(sconf, sink_conf(ts_path("sink-unsigned.db"), port,
+    "grant_secret=manifest-secret\nrequire_manifest_signature=1"));
+  sync_fails(exe, sconf, "MANIFEST_SIGNATURE_REQUIRED");
+  ts_stop_provider(pid);
+
+  let seed1 = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+  let seed2 = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+  let r = List[string]();
+  push(ref r, "ed25519-pub"); push(ref r, seed1);
+  let pub1 = text_trim(ts_exe(exe, r, "", "ed25519-pub 1"));
+  r = List[string]();
+  push(ref r, "ed25519-pub"); push(ref r, seed2);
+  let pub2 = text_trim(ts_exe(exe, r, "", "ed25519-pub 2"));
+  port = ts_free_port(port + 1);
+  ts_write(conf, provider_conf(keys, port,
+    "signature_scheme=ed25519\ngrant_public_key=" + pub1 +
+    "\ngrant_private_key=" + seed1));
+  pid = ts_start_provider(exe, conf, out_log);
+  let _p3 = pid;
+  let ed_manifest = ts_curl(auth, "http://127.0.0.1:" + str(port) + "/v1/manifest");
+  let ed_sig = ts_json_string(ed_manifest, "signature");
+  ts_require_eq(str(len(ed_sig)), "128", "Ed25519 signature length");
+  ts_write(sconf, sink_conf(ts_path("sink-ed.db"), port,
+    "signature_scheme=ed25519\ngrant_public_key=" + pub1));
+  sync_ok(exe, sconf);
+  ts_write(sconf, sink_conf(ts_path("sink-ed-bad.db"), port,
+    "signature_scheme=ed25519\ngrant_public_key=" + pub2));
+  sync_fails(exe, sconf, "MANIFEST_SIGNATURE_INVALID");
+  ts_stop_provider(pid);
+  ts_cleanup();
+  print("ok (" + provider + " manifest-signature)");
+}

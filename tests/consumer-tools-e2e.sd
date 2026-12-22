@@ -1,0 +1,129 @@
+#!/usr/bin/env seed
+// Consumer status, verify and compact on a SQLite sink (replaces
+// consumer-tools-e2e.sd and consumer-tools-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn run_verify(exe: string, conf: string, ref out: string, ref code: int) {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "verify"); push(ref a, conf);
+  let err = "";
+  ts_run(a, "", ref out, ref err, ref code);
+  out = out + err;
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-consumer-tools-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let p_out = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let port = ts_free_port(18700);
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) + "\ntoken=secret\n");
+  ts_write(s_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) + "\ntoken=secret\n");
+  let pid = ts_start_provider(exe, p_conf, p_out);
+  let _p = pid;
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  let st = ts_exe(exe, r, "", "status pre");
+  ts_require_eq(str(ts_status_int(st, "cursor")), "0", "pre cursor");
+  ts_require_eq(str(ts_status_int(st, "provider_watermark")), "2", "pre provider watermark");
+  ts_require_eq(str(ts_status_int(st, "lag")), "2", "pre lag");
+  ts_require_eq(str(ts_status_int(st, "rows")), "0", "pre rows");
+  let v_out = "";
+  let v_code = 0;
+  run_verify(exe, s_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "1", "pre verify code");
+  ts_require_contains(v_out, "\"ok\":false", "pre verify body");
+  ts_require_contains(v_out, "missing sync state", "pre verify reason");
+
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync = ts_exe(exe, r, "", "sync");
+  ts_require_contains(sync, "sync ok", "sync");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status synced");
+  ts_require_eq(str(ts_status_int(st, "cursor")), "2", "synced cursor");
+  ts_require_eq(str(ts_status_int(st, "watermark")), "2", "synced watermark");
+  ts_require_eq(str(ts_status_int(st, "lag")), "0", "synced lag");
+  ts_require_eq(str(ts_status_int(st, "rows")), "2", "synced rows");
+  run_verify(exe, s_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "0", "verify code");
+  ts_require_contains(v_out, "\"ok\":true", "verify body");
+
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, src);
+  let ignored_mutate = ts_exe(exe, r, "", "mutate");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status mutated");
+  ts_require_eq(str(ts_status_int(st, "provider_watermark")), "5", "mutated provider watermark");
+  ts_require_eq(str(ts_status_int(st, "cursor")), "2", "mutated cursor");
+  ts_require_eq(str(ts_status_int(st, "lag")), "3", "mutated lag");
+  run_verify(exe, s_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "0", "verify before resync");
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync2 = ts_exe(exe, r, "", "resync");
+  ts_require_contains(sync2, "sync ok", "resync");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status resynced");
+  ts_require_eq(str(ts_status_int(st, "cursor")), "5", "resynced cursor");
+  ts_require_eq(str(ts_status_int(st, "lag")), "0", "resynced lag");
+  ts_require_eq(str(ts_status_int(st, "rows")), "2", "resynced rows");
+
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e1");
+  let ignored_add1 = ts_exe(exe, r, "", "outbox add e1");
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e2");
+  let ignored_add2 = ts_exe(exe, r, "", "outbox add e2");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status outbox");
+  ts_require_eq(str(ts_status_outbox_int(st, "pending")), "2", "outbox pending");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(port)); push(ref r, sink); push(ref r, "secret");
+  let ignored_flush = ts_exe(exe, r, "", "outbox flush");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status outbox acked");
+  ts_require_eq(str(ts_status_outbox_int(st, "acked")), "2", "outbox acked");
+  r = List[string]();
+  push(ref r, "compact"); push(ref r, s_conf);
+  let compact = ts_exe(exe, r, "", "compact");
+  ts_require_contains(compact, "compacted 2 acked outbox rows", "compact");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  st = ts_exe(exe, r, "", "status compacted");
+  ts_require_eq(str(ts_status_outbox_int(st, "acked")), "0", "outbox compacted");
+  run_verify(exe, s_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "0", "verify after compact");
+
+  ts_sqlite(sink, "update dbmesh_sync_state set cursor_pos = watermark_pos + 10 where dataset = 'items'");
+  run_verify(exe, s_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "1", "corrupt cursor code");
+  ts_require_contains(v_out, "cursor is ahead of watermark", "corrupt cursor");
+
+  let bad = ts_path("bad.db");
+  ts_sqlite(bad, "create table items_sync (id bigint primary key, name text); create table dbmesh_sync_state (dataset varchar(128) primary key, cursor_pos bigint, watermark_pos bigint, schema_version integer default 0); insert into dbmesh_sync_state values ('items', 2, 2, 1);");
+  let bad_conf = ts_path("bad.conf");
+  ts_write(bad_conf, "kind=sqlite\nsqlite=" + bad + "\nport=" + str(port) + "\ntoken=secret\n");
+  run_verify(exe, bad_conf, ref v_out, ref v_code);
+  ts_require_eq(str(v_code), "1", "bad schema code");
+  ts_require_contains(v_out, "missing sink column: price", "bad schema price");
+  ts_require_contains(v_out, "missing sink column: version", "bad schema version");
+  ts_cleanup();
+  print("ok");
+}

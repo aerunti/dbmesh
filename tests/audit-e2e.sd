@@ -1,0 +1,104 @@
+#!/usr/bin/env seed
+// Contingency audit for grant issuance/use and offline start/end (replaces
+// audit-e2e.sd and audit-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn offline_body(grant_json: string, event_id: string, payload: string,
+    sig: string) -> string {
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"item.create\",\"payload\":" +
+    ts_json_quote(payload) + ",\"signature\":\"" + sig + "\"}]}";
+}
+
+fn post_event(exe: string, port: int, grant_json: string, event_id: string,
+    payload: string) -> string {
+  let sig = ts_hmac_sha256_hex("grantsig",
+    canonical(event_id, event_id, "item.create", payload));
+  let body = offline_body(grant_json, event_id, payload, sig);
+  let r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, body);
+  return ts_exe(exe, r, "", "outbox-post " + event_id);
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-audit-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let port = ts_free_port(18880);
+  ts_write(conf, keys + "\nport=" + str(port) +
+    "\ntoken=secret\ngrant_secret=grantsig\ngrant_ttl_seconds=3600\n");
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let grant_extra = List[string]();
+  push(ref grant_extra, "-H"); push(ref grant_extra, "Authorization: Bearer secret");
+  push(ref grant_extra, "-H"); push(ref grant_extra, "Content-Type: application/json");
+  push(ref grant_extra, "--data-binary");
+  push(ref grant_extra, "{\"grant_id\":\"g1\",\"device_id\":\"pdv\",\"allowed_operations\":[\"item.create\"],\"max_events\":10,\"max_value\":\"100.00\"}");
+  let grant = ts_curl(grant_extra, base + "/v1/offline-grants");
+  ts_require_contains(grant, "\"grant_id\":\"g1\"", "grant id");
+  let audit = ts_curl(auth, base + "/v1/audit?limit=10");
+  ts_require_contains(audit, "\"action\":\"grant.issued\"", "audit issued");
+  ts_require_contains(audit, "\"grant_id\":\"g1\"", "audit grant");
+  ts_require_contains(audit, "\"device_id\":\"pdv\"", "audit device");
+  ts_require_eq(ts_curl_code(ts_empty_env(), base + "/v1/audit"), "401", "audit auth");
+  ts_require_contains(ts_read_or(out_log, ""), "\"kind\":\"audit\",\"action\":\"grant.issued\"", "audit log line");
+  let r = post_event(exe, port, grant, "ev-1", "{\"id\":1,\"price\":\"10.00\"}");
+  ts_require_contains(r, "\"status\":\"applied\"", "ev-1 applied");
+  r = post_event(exe, port, grant, "ev-2", "{\"id\":2,\"price\":\"150.00\"}");
+  ts_require_contains(r, "GRANT_VALUE_EXCEEDED", "ev-2 exceeded");
+  audit = ts_curl(auth, base + "/v1/audit?limit=10");
+  ts_require_contains(audit, "\"action\":\"grant.used\"", "audit used");
+  ts_require_contains(audit, "\"event_id\":\"ev-1\"", "audit used event");
+  ts_require_contains(audit, "\"action\":\"grant.rejected\"", "audit rejected");
+  ts_require_contains(audit, "\"event_id\":\"ev-2\"", "audit rejected event");
+  ts_require_contains(audit, "GRANT_VALUE_EXCEEDED", "audit rejected reason");
+
+  let start_args = List[string]();
+  push(ref start_args, "offline-start"); push(ref start_args, sink); push(ref start_args, "g1");
+  let start = ts_exe(exe, start_args, "", "offline-start");
+  ts_require_contains(start, "\"action\":\"offline.start\"", "offline start");
+  ts_require_contains(start, "\"kind\":\"audit\"", "offline start kind");
+  let st_args = List[string]();
+  push(ref st_args, "audit-status"); push(ref st_args, sink);
+  let status = ts_exe(exe, st_args, "", "audit-status 1");
+  ts_require_contains(status, "\"active\":[\"g1\"]", "active g1");
+  ts_require_contains(status, "\"offline.start\":1", "start count");
+  ts_require_contains(status, "\"entries\":1", "entries 1");
+  let end_args = List[string]();
+  push(ref end_args, "offline-end"); push(ref end_args, sink); push(ref end_args, "g1");
+  let end = ts_exe(exe, end_args, "", "offline-end");
+  ts_require_contains(end, "\"action\":\"offline.end\"", "offline end");
+  ts_require_contains(end, "\"kind\":\"audit\"", "offline end kind");
+  status = ts_exe(exe, st_args, "", "audit-status 2");
+  ts_require_contains(status, "\"active\":[]", "active empty");
+  ts_require_contains(status, "\"offline.start\":1", "start count 2");
+  ts_require_contains(status, "\"offline.end\":1", "end count");
+  ts_require_contains(status, "\"entries\":2", "entries 2");
+  let show_args = List[string]();
+  push(ref show_args, "audit"); push(ref show_args, sink); push(ref show_args, "10");
+  let show = ts_exe(exe, show_args, "", "audit show");
+  ts_require_contains(show, "\"action\":\"offline.start\"", "show start");
+  ts_require_contains(show, "\"action\":\"offline.end\"", "show end");
+  ts_require_contains(show, "\"grant_id\":\"g1\"", "show grant");
+  ts_cleanup();
+  print("ok (" + provider + " audit)");
+}

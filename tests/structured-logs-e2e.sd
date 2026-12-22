@@ -1,0 +1,124 @@
+#!/usr/bin/env seed
+// Structured JSON request logs from provider and sync logs from consumer
+// (replaces structured-logs-e2e.sd and structured-logs-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn start_provider_cfg(exe: string, src: string, port: int, extra: string,
+    conf: string, log_path: string) -> int {
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret\n" + extra + "\n");
+  return ts_start_provider(exe, conf, log_path);
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-logs-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let port = ts_free_port(18710);
+  let log = ts_path("provider.log");
+  let pid = start_provider_cfg(exe, src, port, "", conf, log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "X-Request-ID: log-schema-1");
+  let ignored_schema = ts_curl(extra, base + "/v1/datasets/items/schema");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "X-Request-ID: log-snap-1");
+  let ignored_snap = ts_curl(extra, base + "/v1/datasets/items/snapshot?page=1&limit=10");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "X-Request-ID: log-op-1");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"operation_id\":\"op-log-1\",\"type\":\"item.create\",\"payload\":{\"id\":9,\"name\":\"logged\",\"price\":\"9.00\"}}");
+  let ignored_op = ts_curl(extra, base + "/v1/operations");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  let ignored_metrics = ts_curl(extra, base + "/v1/metrics");
+  ts_stop_provider(pid);
+
+  let log_text = ts_read_or(log, "");
+  let schema = ts_line_containing(log_text, "\"request_id\":\"log-schema-1\"");
+  ts_require_eq(ts_json_string(schema, "role"), "provider", "schema role");
+  ts_require_eq(ts_json_string(schema, "route"), "schema", "schema route");
+  ts_require_eq(str(ts_json_int(schema, "status")), "200", "schema status");
+  ts_require_eq(ts_json_string(schema, "method"), "GET", "schema method");
+  ts_require_eq(ts_json_string(schema, "dataset"), "items", "schema dataset");
+  ts_require(ts_json_int(schema, "latency_ms") >= 0, "schema latency");
+  let snap = ts_line_containing(log_text, "\"request_id\":\"log-snap-1\"");
+  ts_require_eq(ts_json_string(snap, "route"), "snapshot", "snapshot route");
+  ts_require_eq(str(ts_json_int(snap, "status")), "200", "snapshot status");
+  let op = ts_line_containing(log_text, "\"request_id\":\"log-op-1\"");
+  ts_require_eq(ts_json_string(op, "route"), "operations", "operation route");
+  ts_require_eq(str(ts_json_int(op, "status")), "200", "operation status");
+  ts_require_eq(ts_json_string(op, "operation_id"), "op-log-1", "operation id");
+  ts_require_eq(str(ts_count_lines_containing(log_text, "\"request_id\":\"dm-")), "1", "generated request id");
+
+  let limited_log = ts_path("limited.log");
+  let port2 = ts_free_port(port + 1);
+  let pid2 = start_provider_cfg(exe, src, port2, "rate_limit_per_minute=1", conf, limited_log);
+  let _p2 = pid2;
+  let base2 = "http://127.0.0.1:" + str(port2);
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  let ignored_schema2 = ts_curl(extra, base2 + "/v1/datasets/items/schema");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "X-Request-ID: log-429-1");
+  let ignored_schema3 = ts_curl(extra, base2 + "/v1/datasets/items/schema");
+  ts_stop_provider(pid2);
+  let lim_line = ts_line_containing(ts_read_or(limited_log, ""), "\"request_id\":\"log-429-1\"");
+  ts_require_eq(str(ts_json_int(lim_line, "status")), "429", "429 status");
+  ts_require_eq(ts_json_string(lim_line, "route"), "schema", "429 route");
+
+  let port3 = ts_free_port(port2 + 1);
+  let cplog = ts_path("consumer-provider.log");
+  let pid3 = start_provider_cfg(exe, src, port3, "", conf, cplog);
+  let _p3 = pid3;
+  let sconf = ts_path("sink.conf");
+  ts_write(sconf, "kind=sqlite\nsqlite=" + ts_path("sink.db") + "\nport=" +
+    str(port3) + "\ntoken=secret\n");
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, sconf);
+  let sync = ts_exe(exe, r, "", "sync");
+  ts_require_eq(str(ts_count_lines_containing(sync, "\"role\":\"consumer\"")), "1", "consumer log count");
+  let entry = ts_line_containing(sync, "\"role\":\"consumer\"");
+  ts_require_eq(ts_json_string(entry, "status"), "ok", "consumer status");
+  ts_require_eq(ts_json_string(entry, "dataset"), "items", "consumer dataset");
+  let cursor = ts_json_int(entry, "cursor");
+  let watermark = ts_json_int(entry, "watermark");
+  ts_require(cursor == watermark && cursor >= 2, "consumer cursor");
+  let req_id = ts_json_string(entry, "request_id");
+  ts_require(len(req_id) >= 5 && req_id[0 .. 5] == "cons-", "consumer request id");
+  ts_require(ts_json_int(entry, "latency_ms") >= 0, "consumer latency");
+
+  let bad_conf = ts_path("bad.conf");
+  ts_write(bad_conf, "kind=sqlite\nsqlite=" + ts_path("bad-sink.db") + "\nport=" +
+    str(ts_free_port(port3 + 1)) + "\ntoken=secret\n");
+  let fail_args = List[string]();
+  push(ref fail_args, exe); push(ref fail_args, "sync-config"); push(ref fail_args, bad_conf);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run(fail_args, "", ref out, ref err, ref status);
+  let bad_text = out + err;
+  ts_require_eq(str(ts_count_lines_containing(bad_text, "\"role\":\"consumer\"")), "1", "consumer error count");
+  let bad_line = ts_line_containing(bad_text, "\"role\":\"consumer\"");
+  ts_require_eq(ts_json_string(bad_line, "status"), "error", "consumer error status");
+  ts_require_eq(ts_json_string(bad_line, "error"), "manifest", "consumer error field");
+  ts_cleanup();
+  print("ok");
+}

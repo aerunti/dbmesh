@@ -1,0 +1,83 @@
+#!/usr/bin/env seed
+// Federation joins across three datasets: N-way equi-join (replaces
+// federation-multi-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn query(base: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + "/v1/registry/query");
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-federation-multi-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let p1_db = ts_path("p1.db");
+  let p2_db = ts_path("p2.db");
+  let p3_db = ts_path("p3.db");
+  let reg = ts_path("registry.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, p1_db);
+  let ignored1 = ts_exe(exe, r, "", "seed p1");
+  r = List[string]();
+  push(ref r, "seed"); push(ref r, p2_db);
+  let ignored2 = ts_exe(exe, r, "", "seed p2");
+  r = List[string]();
+  push(ref r, "seed"); push(ref r, p3_db);
+  let ignored3 = ts_exe(exe, r, "", "seed p3");
+  ts_source_exec("sqlite", p3_db,
+    "update items set name = 'gamma' where id = 1; delete from items where id = 2");
+  let p1_port = ts_free_port(18820);
+  let p2_port = ts_free_port(p1_port + 1);
+  let p3_port = ts_free_port(p2_port + 1);
+  let reg_port = ts_free_port(p3_port + 1);
+  ts_write(ts_path("p1.conf"), "kind=sqlite\nsqlite=" + p1_db + "\nport=" + str(p1_port) + "\ntoken=secret\n");
+  ts_write(ts_path("p2.conf"), "kind=sqlite\nsqlite=" + p2_db + "\nport=" + str(p2_port) + "\ntoken=secret\n");
+  ts_write(ts_path("p3.conf"), "kind=sqlite\nsqlite=" + p3_db + "\nport=" + str(p3_port) + "\ntoken=secret\n");
+  ts_write(ts_path("registry.conf"), "kind=registry\nsqlite=" + reg + "\nport=" + str(reg_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(p1_port) + "|secret|90\n" +
+    "provider=p2|127.0.0.1:" + str(p2_port) + "|secret|50\n" +
+    "provider=p3|127.0.0.1:" + str(p3_port) + "|secret|10\n");
+  let p1 = ts_start_provider(exe, ts_path("p1.conf"), ts_path("p1.out"));
+  ts_pid2(p1);
+  let p2 = ts_start_provider(exe, ts_path("p2.conf"), ts_path("p2.out"));
+  ts_pid3(p2);
+  let p3 = ts_start_provider(exe, ts_path("p3.conf"), ts_path("p3.out"));
+  ts_pid4(p3);
+  let rpid = ts_start_service(exe, "registry-serve", ts_path("registry.conf"), ts_path("registry.out"));
+  let _rp = rpid;
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, ts_path("registry.conf"));
+  let crawl = ts_exe(exe, r, "", "registry crawl");
+  ts_require_contains(crawl, "registry crawl ok", "registry crawl");
+  let base = "http://127.0.0.1:" + str(reg_port);
+  let inner = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"},{\"provider\":\"p2\",\"dataset\":\"items\",\"alias\":\"b\"},{\"provider\":\"p3\",\"dataset\":\"items\",\"alias\":\"c\"}],\"join\":{\"on\":\"id\",\"type\":\"inner\"},\"columns\":[\"a.id\",\"a.name\",\"b.name\",\"c.name\"],\"limit\":10}");
+  let _doc1 = ts_json_doc(inner);
+  ts_require_contains(inner, "\"row_count\":1", "inner row_count");
+  ts_require_contains(inner, "[1,\"alpha\",\"alpha\",\"gamma\"]", "inner row");
+  ts_require_contains(inner, "\"join\":\"inner\"", "inner join");
+  ts_require_contains(inner, "\"pushdown\"", "inner pushdown");
+  ts_require_contains(inner, "\"alias\":\"c\"", "inner alias");
+  let left = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"},{\"provider\":\"p2\",\"dataset\":\"items\",\"alias\":\"b\"},{\"provider\":\"p3\",\"dataset\":\"items\",\"alias\":\"c\"}],\"join\":{\"on\":\"id\",\"type\":\"left\"},\"columns\":[\"a.id\",\"a.name\",\"b.name\",\"c.name\"],\"limit\":10}");
+  ts_require_contains(left, "\"row_count\":2", "left row_count");
+  ts_require_contains(left, "[1,\"alpha\",\"alpha\",\"gamma\"]", "left row1");
+  ts_require_contains(left, "[2,\"beta\",\"beta\",null]", "left row2");
+  let agg = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"},{\"provider\":\"p2\",\"dataset\":\"items\",\"alias\":\"b\"},{\"provider\":\"p3\",\"dataset\":\"items\",\"alias\":\"c\"}],\"join\":{\"on\":\"id\",\"type\":\"inner\"},\"aggregate\":{\"count\":true},\"limit\":10}");
+  ts_require_contains(agg, "\"rows\":[[1]]", "aggregate rows");
+  let one = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"}],\"join\":{\"on\":\"id\",\"type\":\"inner\"},\"limit\":10}");
+  ts_require_contains(one, "at least two datasets", "single dataset rejection");
+  ts_cleanup();
+  print("ok");
+}

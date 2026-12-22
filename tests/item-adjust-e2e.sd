@@ -1,0 +1,157 @@
+#!/usr/bin/env seed
+// Domain handler item.adjust: signed delta, idempotency, expected_version,
+// audit and offline outbox acceptance (replaces item-adjust-e2e.sd and
+// item-adjust-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn post_op(base: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + "/v1/operations");
+}
+
+fn get_auth(base: string, path: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  return ts_curl(extra, base + path);
+}
+
+fn dump_line(exe: string, sink: string, prefix: string) -> string {
+  let r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  let dump = ts_exe(exe, r, "", "dump");
+  let lines = ts_split_lines(dump);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) >= len(prefix) && line[0 .. len(prefix)] == prefix { return line; }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn inbox_before(exe: string, provider: string, src: string) -> string {
+  if provider == "sqlite" {
+    let r = List[string]();
+    push(ref r, "inbox-count"); push(ref r, src);
+    return text_trim(ts_exe(exe, r, "", "inbox-count"));
+  }
+  return ts_source_scalar(provider, src, "select count(*) from dbmesh_inbox");
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-item-adjust-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let port = ts_free_port(18770);
+  ts_write(conf, keys + "\nport=" + str(port) +
+    "\ntoken=secret\ngrant_secret=grantsig\ngrant_ttl_seconds=3600\n");
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let manifest = get_auth(base, "/v1/manifest");
+  ts_require_contains(manifest, "\"type\":\"item.adjust\"", "manifest handler");
+  let r = post_op(base,
+    "{\"operation_id\":\"adj-1\",\"type\":\"item.adjust\",\"payload\":{\"id\":1,\"delta\":\"+5.50\",\"expected_version\":1}}");
+  ts_require_contains(r, "\"status\":\"confirmed\"", "adjust confirmed");
+  ts_require_contains(r, "\"price\":\"15.50\"", "adjust price");
+  ts_require_eq(ts_source_scalar(provider, src, "select price from items where id = 1"), "15.50", "price in source");
+  ts_require_eq(ts_source_scalar(provider, src, "select version from items where id = 1"), "3", "version in source");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-1\",\"type\":\"item.adjust\",\"payload\":{\"id\":1,\"delta\":\"+5.50\",\"expected_version\":1}}");
+  ts_require_contains(r, "\"status\":\"duplicate\"", "adjust duplicate");
+  ts_require_eq(ts_source_scalar(provider, src, "select price from items where id = 1"), "15.50", "price after duplicate");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-1\",\"type\":\"item.adjust\",\"payload\":{\"id\":1,\"delta\":\"+1.00\"}}");
+  ts_require_contains(r, "OPERATION_CONFLICT", "operation conflict");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-2\",\"type\":\"item.adjust\",\"payload\":{\"id\":1,\"delta\":\"+1.00\",\"expected_version\":1}}");
+  ts_require_contains(r, "CONFLICT", "stale expected version");
+  ts_require_eq(ts_source_scalar(provider, src, "select price from items where id = 1"), "15.50", "price after stale");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-3\",\"type\":\"item.adjust\",\"payload\":{\"id\":2,\"delta\":\"-100.00\"}}");
+  ts_require_contains(r, "NEGATIVE_PRICE", "negative price");
+  ts_require_eq(ts_source_scalar(provider, src, "select price from items where id = 2"), "20.00", "price after negative");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-4\",\"type\":\"item.adjust\",\"payload\":{\"id\":99,\"delta\":\"+1.00\"}}");
+  ts_require_contains(r, "NOT_FOUND", "missing row");
+  r = post_op(base,
+    "{\"operation_id\":\"adj-5\",\"type\":\"item.adjust\",\"payload\":{\"id\":1,\"delta\":\"abc\"}}");
+  ts_require_contains(r, "BAD_REQUEST", "malformed delta");
+  let audit = get_auth(base, "/v1/audit?limit=20");
+  ts_require_contains(audit, "\"action\":\"operation.adjust\"", "audit adjust action");
+  ts_require_contains(audit, "\"event_id\":\"adj-1\"", "audit adjust event");
+
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"grant_id\":\"ag-1\",\"device_id\":\"pdv\",\"allowed_operations\":[\"item.adjust\"],\"max_events\":2}");
+  let grant = ts_curl(extra, base + "/v1/offline-grants");
+  ts_require_contains(grant, "\"item.adjust\"", "grant item.adjust");
+  let payload = "{\"id\":2,\"delta\":\"1.50\"}";
+  let sig = ts_hmac_sha256_hex("grantsig",
+    canonical("ag-e1", "ag-e1", "item.adjust", payload));
+  let body = "{\"offline\":true,\"grant\":" + grant +
+    ",\"events\":[{\"event_id\":\"ag-e1\",\"idempotency_key\":\"ag-e1\"," +
+    "\"type\":\"item.adjust\",\"payload\":" + ts_json_quote(payload) +
+    ",\"signature\":\"" + sig + "\"}]}";
+  let before = inbox_before(exe, provider, src);
+  let r2 = List[string]();
+  push(ref r2, "outbox-post"); push(ref r2, str(port)); push(ref r2, "secret"); push(ref r2, body);
+  let resp = ts_exe(exe, r2, "", "outbox-post adjust");
+  ts_require_contains(resp, "\"status\":\"applied\"", "offline adjust applied");
+  ts_require_eq(str(int(before) + 1), inbox_before(exe, provider, src), "inbox incremented");
+  ts_require_eq(ts_source_scalar(provider, src,
+    "select used_events from dbmesh_grants where grant_id = 'ag-1'"), "1", "grant used events");
+  audit = get_auth(base, "/v1/audit?limit=20");
+  ts_require_contains(audit, "\"action\":\"grant.used\"", "audit grant used");
+
+  let sconf = ts_path("sink.conf");
+  ts_write(sconf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) + "\ntoken=secret\n");
+  let sr = List[string]();
+  push(ref sr, "sync-config"); push(ref sr, sconf);
+  let sync = ts_exe(exe, sr, "", "sync");
+  ts_require_contains(sync, "sync ok", "sync");
+  ts_require_eq(dump_line(exe, sink, "1|"), "1|alpha|15.50|3", "sink row after sync");
+  let lw_body = "{\"event_id\":\"lw-adjust\",\"type\":\"item.adjust\",\"payload\":" +
+    ts_json_quote("{\"id\":1,\"delta\":\"2.00\"}") + "}";
+  let lr = List[string]();
+  push(ref lr, "local-write"); push(ref lr, sink); push(ref lr, lw_body);
+  let lw = ts_exe(exe, lr, "", "local-write adjust");
+  ts_require_contains(lw, "\"status\":\"applied\"", "local write applied");
+  ts_require_eq(dump_line(exe, sink, "1|"), "1|alpha|17.50|4", "sink row after local write");
+  let osr = List[string]();
+  push(ref osr, "outbox-status"); push(ref osr, sink);
+  let ost = ts_exe(exe, osr, "", "outbox status");
+  ts_require_contains(ost, "offline_pending=1", "outbox pending");
+  let neg_body = "{\"event_id\":\"lw-neg\",\"type\":\"item.adjust\",\"payload\":" +
+    ts_json_quote("{\"id\":2,\"delta\":\"-50.00\"}") + "}";
+  let nr = List[string]();
+  push(ref nr, exe); push(ref nr, "local-write"); push(ref nr, sink); push(ref nr, neg_body);
+  let neg_out = "";
+  let neg_err = "";
+  let neg_code = 0;
+  ts_run(nr, "", ref neg_out, ref neg_err, ref neg_code);
+  ts_require_contains(neg_out + neg_err, "NEGATIVE_PRICE", "local write negative price");
+  ts_require_eq(dump_line(exe, sink, "2|"), "2|beta|20.00|2", "sink row after negative");
+  ts_cleanup();
+  print("ok (" + provider + " item-adjust)");
+}

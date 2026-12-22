@@ -1,0 +1,111 @@
+#!/usr/bin/env seed
+// Generic dataset publication: configured catalog table with own name,
+// columns, role and write_mode (replaces generic-dataset-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-generic-dataset-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let reg = ts_path("registry.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let r_conf = ts_path("registry.conf");
+  let p_out = ts_path("provider.out");
+  let r_out = ts_path("registry.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_catalog_source(exe, "sqlite", src);
+  let pp = ts_free_port(18810);
+  let rp = ts_free_port(pp + 1);
+  ts_write(p_conf, keys + "\nport=" + str(pp) + "\ntoken=secret\ndataset=catalog\n" +
+    "table=catalog\nrole=reference\naccess=authenticated\nschema_version=1\n" +
+    "column=id|int64\ncolumn=sku|text\ncolumn=name|text\ncolumn=price|text\ncolumn=version|int64\n");
+  ts_write(s_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(pp) +
+    "\ntoken=secret\ndataset=catalog\n");
+  ts_write(r_conf, "kind=registry\nsqlite=" + reg + "\nport=" + str(rp) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(pp) + "|secret|80\n");
+  let p_pid = ts_start_provider(exe, p_conf, p_out);
+  ts_pid2(p_pid);
+  let base = "http://127.0.0.1:" + str(pp);
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let manifest = ts_curl(auth, base + "/v1/manifest");
+  ts_require_contains(manifest, "\"name\":\"localhost/catalog\"", "manifest name");
+  ts_require_contains(manifest, "\"name\":\"catalog\"", "manifest dataset");
+  ts_require_contains(manifest, "\"role\":\"reference\"", "manifest role");
+  ts_require_contains(manifest, "\"write_mode\":\"none\"", "manifest write mode");
+  ts_require_contains(manifest, "\"operations\":[]", "manifest operations");
+  ts_require_contains(manifest, "\"feed\":\"poll\"", "manifest feed");
+  ts_require_contains(manifest, "\"primary_key\":[\"id\"]", "manifest primary key");
+  let schema = ts_curl(auth, base + "/v1/datasets/catalog/schema");
+  ts_require_contains(schema, "\"dataset\":\"catalog\"", "schema dataset");
+  ts_require_contains(schema, "\"name\":\"sku\"", "schema sku");
+  let snap = ts_curl(auth, base + "/v1/datasets/catalog/snapshot?page=1&limit=10");
+  ts_require_contains(snap, "\"row_count\":2", "snapshot rows");
+  ts_require_contains(snap, "[1,\"A-1\",\"alpha\",\"10.00\",1]", "snapshot row");
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"dataset\":\"catalog\",\"columns\":[\"id\",\"sku\"],\"filters\":[{\"column\":\"sku\",\"op\":\"eq\",\"value\":\"B-2\"}],\"limit\":5}");
+  let query = ts_curl(extra, base + "/v1/query");
+  ts_require_contains(query, "\"dataset\":\"catalog\"", "query dataset");
+  ts_require_contains(query, "[2,\"B-2\"]", "query row");
+  let changes = ts_curl(auth, base + "/v1/datasets/catalog/changes?cursor=0&limit=10");
+  ts_require_contains(changes, "\"changes\":[]", "initial changes");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"operation_id\":\"x\",\"type\":\"item.create\",\"payload\":{\"id\":9,\"name\":\"x\",\"price\":\"1\"}}");
+  ts_require_eq(ts_curl_code(extra, base + "/v1/operations"), "501", "generic ops forbidden");
+
+  let r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync = ts_exe(exe, r, "", "sync");
+  ts_require_contains(sync, "sync ok", "sync");
+  r = List[string]();
+  push(ref r, "dump-config"); push(ref r, s_conf);
+  let dump = ts_exe(exe, r, "", "dump config");
+  ts_require_line(dump, "1|alpha|10.00|1", "first row");
+  ts_require_line(dump, "2|beta|20.00|2", "second row");
+  ts_source_exec("sqlite", src, "update catalog set price = '22.00', version = 3 where id = 2");
+  changes = ts_curl(auth, base + "/v1/datasets/catalog/changes?cursor=0&limit=10");
+  ts_require_contains(changes, "\"next_cursor\":1", "updated cursor");
+  ts_require_contains(changes, "[2,\"B-2\",\"beta\",\"22.00\",3]", "updated row");
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync2 = ts_exe(exe, r, "", "sync 2");
+  ts_require_contains(sync2, "sync ok", "sync 2");
+  r = List[string]();
+  push(ref r, "dump-config"); push(ref r, s_conf);
+  let dump2 = ts_exe(exe, r, "", "dump config 2");
+  ts_require_line(dump2, "2|beta|22.00|3", "updated sink row");
+
+  let rpid = ts_start_service(exe, "registry-serve", r_conf, r_out);
+  let _rp = rpid;
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, r_conf);
+  let crawl = ts_exe(exe, r, "", "registry crawl");
+  ts_require_contains(crawl, "registry crawl ok", "registry crawl");
+  let reg_auth = List[string]();
+  push(ref reg_auth, "-H"); push(ref reg_auth, "Authorization: Bearer regsecret");
+  let datasets = ts_curl(reg_auth, "http://127.0.0.1:" + str(rp) + "/v1/registry/datasets?dataset=catalog");
+  ts_require_contains(datasets, "\"dataset\":\"catalog\"", "registry dataset");
+  ts_require_contains(datasets, "\"role\":\"reference\"", "registry role");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"catalog\",\"alias\":\"c\"}],\"columns\":[\"id\",\"sku\"],\"limit\":10}");
+  let fed = ts_curl(extra, "http://127.0.0.1:" + str(rp) + "/v1/registry/query");
+  ts_require_contains(fed, "\"row_count\":2", "federated row count");
+  ts_require_contains(fed, "[2,\"B-2\"]", "federated row");
+  ts_cleanup();
+  print("ok");
+}

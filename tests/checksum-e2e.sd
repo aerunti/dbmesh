@@ -1,0 +1,123 @@
+#!/usr/bin/env seed
+// Snapshot/change batch checksums and consumer rejection of corrupted or
+// stripped batches, using the pure-Seed checksum proxy (replaces
+// checksum-e2e.sd, checksum-e2e.sd and checksum_proxy.sd).
+
+import "std.os";
+import "support.sd";
+
+fn verify_body(body: string) -> bool {
+  let _doc = ts_json_doc(body);
+  let marker = ",\"checksum\":\"";
+  let at = text_find(body, marker);
+  if at < 0 { return false; }
+  let unsigned = body[0 .. at] + "}";
+  let rest = body[at + len(marker) .. len(body)];
+  let quote = text_find(rest, "\"");
+  if quote < 0 { return false; }
+  return ts_sha256_hex(unsigned) == rest[0 .. quote];
+}
+
+fn sync_result(exe: string, conf: string, sink: string, port: int,
+    extra: string, ref out: string) {
+  ts_write(conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret\n" + extra + "\n");
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "sync-config"); push(ref a, conf);
+  let err = "";
+  let code = 0;
+  ts_run(a, "", ref out, ref err, ref code);
+  out = out + err;
+}
+
+fn dump_config(exe: string, conf: string) -> string {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "dump-config"); push(ref a, conf);
+  let out = "";
+  let err = "";
+  let code = 0;
+  ts_run(a, "", ref out, ref err, ref code);
+  return out + err;
+}
+
+fn wait_proxy(port: int) -> bool {
+  let i = 0;
+  while i < 60 {
+    let code = ts_curl_code(ts_empty_env(),
+      "http://127.0.0.1:" + str(port) + "/v1/health");
+    if code == "200" { return true; }
+    sleep_ms(100);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-checksum-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let port = ts_free_port(18860);
+  let conf = ts_path("provider.conf");
+  ts_write(conf, keys + "\nport=" + str(port) + "\ntoken=secret\n");
+  let pid = ts_start_provider(exe, conf, ts_path("provider.out"));
+  ts_pid2(pid);
+  let base = "http://127.0.0.1:" + str(port);
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let snap = ts_curl(auth, base + "/v1/datasets/items/snapshot?page=1&limit=10");
+  ts_require(verify_body(snap), "snapshot checksum covers body");
+  let changes = ts_curl(auth, base + "/v1/datasets/items/changes?cursor=0&limit=10");
+  ts_require(verify_body(changes), "changes checksum covers body");
+
+  let sconf = ts_path("sink.conf");
+  let out = "";
+  sync_result(exe, sconf, ts_path("clean.db"), port, "", ref out);
+  ts_require_contains(out, "sync ok", "clean sync");
+  let dump = dump_config(exe, sconf);
+  ts_require_line(dump, "1|alpha|10.00|1", "clean row 1");
+  ts_require_line(dump, "2|beta|20.00|2", "clean row 2");
+
+  let proxy_bin = ts_path("checksum_proxy");
+  let pb = List[string]();
+  push(ref pb, seedc); push(ref pb, root + "/tests/checksum_proxy.sd"); push(ref pb, proxy_bin);
+  let ignored_build = ts_run_ok(pb, "", "compile checksum_proxy");
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, proxy_bin);
+  let ignored_ch = ts_run_ok(ch, "", "chmod checksum_proxy");
+  let corrupt_port = ts_free_port(port + 1);
+  let ca = List[string]();
+  push(ref ca, proxy_bin); push(ref ca, base); push(ref ca, str(corrupt_port));
+  push(ref ca, "corrupt");
+  let cpid = 0;
+  ts_spawn(ca, "", ts_empty_env(), ts_path("corrupt-proxy.out"), ref cpid);
+  ts_pid3(cpid);
+  if !wait_proxy(corrupt_port) { ts_fail("corrupt proxy did not start"); }
+  sync_result(exe, sconf, ts_path("corrupt.db"), corrupt_port, "", ref out);
+  ts_require_contains(out, "BATCH_CHECKSUM_INVALID", "corrupt batch rejected");
+  dump = dump_config(exe, sconf);
+  ts_require_not_contains(dump, "|", "corrupt batch rows");
+
+  let strip_port = ts_free_port(corrupt_port + 1);
+  let sa = List[string]();
+  push(ref sa, proxy_bin); push(ref sa, base); push(ref sa, str(strip_port));
+  push(ref sa, "strip");
+  let spid = 0;
+  ts_spawn(sa, "", ts_empty_env(), ts_path("strip-proxy.out"), ref spid);
+  ts_pid4(spid);
+  if !wait_proxy(strip_port) { ts_fail("strip proxy did not start"); }
+  sync_result(exe, sconf, ts_path("strip-required.db"), strip_port,
+    "require_batch_checksum=1", ref out);
+  ts_require_contains(out, "BATCH_CHECKSUM_REQUIRED", "required batch checksum");
+  sync_result(exe, sconf, ts_path("strip-compat.db"), strip_port, "", ref out);
+  ts_require_contains(out, "sync ok", "compat stripped sync");
+  dump = dump_config(exe, sconf);
+  ts_require_line(dump, "1|alpha|10.00|1", "compat row 1");
+  ts_require_line(dump, "2|beta|20.00|2", "compat row 2");
+  ts_cleanup();
+  print("ok (" + provider + " checksum)");
+}

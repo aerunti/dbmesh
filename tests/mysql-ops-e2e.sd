@@ -1,0 +1,81 @@
+#!/usr/bin/env seed
+// Operations, signed offline grants and outbox against mysql (replaces mysql-ops-e2e.sd).
+import "std.os";
+import "support.sd";
+fn op_run(exe: string, port: int, body: string) -> string {
+  let r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, body);
+  return ts_exe(exe, r, "", "operate");
+}
+fn grant_issue(exe: string, port: int, gid: string) -> string {
+  let r = List[string]();
+  push(ref r, "grant-issue"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, gid);
+  return ts_exe(exe, r, "", "grant-issue");
+}
+fn outbox_post(exe: string, port: int, body: string) -> string {
+  let r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, body);
+  return ts_exe(exe, r, "", "outbox-post");
+}
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-my-ops-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  ts_compile_dbmesh(root, seedc, exe);
+  ts_source_exec("mysql", "", "DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS dbmesh_inbox; DROP TABLE IF EXISTS dbmesh_operations; DROP TABLE IF EXISTS dbmesh_grants; CREATE TABLE items (id BIGINT PRIMARY KEY, name TEXT, price TEXT, version BIGINT, deleted INTEGER); INSERT INTO items VALUES (1, 'alpha', '10.00', 1, 0), (2, 'beta', '20.00', 2, 0);");
+  let port = ts_free_port(18600);
+  let conf = ts_path("provider.conf");
+  ts_write(conf, ts_external_keys("mysql") + "\nport=" + str(port) + "\ntoken=secret\ngrant_secret=mysql-grant-secret\nrequire_event_signature=1\n");
+  let pid = ts_start_provider(exe, conf, ts_path("provider.out"));
+  let _p = pid;
+  let op1 = "{\"operation_id\":\"my-op-1\",\"type\":\"item.create\",\"payload\":{\"id\":10,\"name\":\"mysql-item\",\"price\":\"50.00\"}}";
+  let r = op_run(exe, port, op1);
+  ts_require_contains(r, "\"status\":\"confirmed\"", "op1 confirmed");
+  ts_require_contains(r, "\"version\":3", "op1 version");
+  ts_require_contains(op_run(exe, port, op1), "\"status\":\"duplicate\"", "op1 duplicate");
+  ts_require_contains(op_run(exe, port, "{\"operation_id\":\"my-op-1\",\"type\":\"item.delete\",\"payload\":{\"id\":10}}"), "409 ", "op conflict");
+  let op2 = "{\"operation_id\":\"my-op-2\",\"type\":\"item.update\",\"payload\":{\"id\":10,\"name\":\"mysql-v2\",\"price\":\"55.00\",\"expected_version\":3}}";
+  let r2 = op_run(exe, port, op2);
+  ts_require_contains(r2, "\"status\":\"confirmed\"", "op2 confirmed");
+  ts_require_contains(r2, "\"version\":4", "op2 version");
+  ts_require_contains(op_run(exe, port, "{\"operation_id\":\"my-op-3\",\"type\":\"item.update\",\"payload\":{\"id\":10,\"name\":\"x\",\"price\":\"1\",\"expected_version\":1}}"), "409 ", "bad version");
+  let del = op_run(exe, port, "{\"operation_id\":\"my-op-del\",\"type\":\"item.delete\",\"payload\":{\"id\":10,\"expected_version\":4}}");
+  ts_require_contains(del, "\"status\":\"confirmed\"", "delete confirmed");
+  ts_require_contains(del, "\"version\":5", "delete version");
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"dataset\":\"items\",\"columns\":[\"id\",\"name\"],\"filters\":[{\"column\":\"id\",\"op\":\"eq\",\"value\":2}],\"limit\":5}");
+  let q = ts_curl(extra, "http://127.0.0.1:" + str(port) + "/v1/query");
+  ts_require_contains(q, "\"row_count\":1", "query rows");
+  ts_require_contains(q, "[2,\"beta\"]", "query row");
+  let gr = grant_issue(exe, port, "og-my");
+  ts_require_contains(gr, "\"signature\":\"", "grant signature");
+  let gb = text_trim(gr);
+  let sp = text_find(gb, " ");
+  if sp >= 0 { gb = gb[sp + 1 .. len(gb)]; }
+  let off = ts_offline_event_body(gb, "my-off-1", "item.create", "x", "mysql-grant-secret");
+  ts_require_contains(outbox_post(exe, port, off), "\"status\":\"applied\"", "offline applied");
+  ts_require_contains(outbox_post(exe, port, off), "\"status\":\"duplicate\"", "offline duplicate");
+  let bad_sig = "{\"offline\":true,\"grant\":" + gb + ",\"events\":[{\"event_id\":\"my-off-2\",\"idempotency_key\":\"my-off-2\",\"type\":\"item.create\",\"payload\":\"x\",\"signature\":\"deadbeef\"}]}";
+  let rb = outbox_post(exe, port, bad_sig);
+  ts_require_contains(rb, "\"status\":\"rejected\"", "bad signature rejected");
+  ts_require_contains(rb, "EVENT_SIGNATURE_INVALID", "bad signature code");
+  let online = "{\"events\":[{\"event_id\":\"my-on-1\",\"idempotency_key\":\"my-on-1\",\"type\":\"item.create\",\"payload\":\"online\",\"signature\":\"" + ts_hmac_sha256_hex("mysql-grant-secret", "7:my-on-1|7:my-on-1|11:item.create|6:online") + "\"}]}";
+  // Build online signature canonical precisely.
+  let onid = "my-on-1";
+  let canon = str(len(onid)) + ":" + onid + "|" + str(len(onid)) + ":" + onid + "|11:item.create|6:online";
+  online = "{\"events\":[{\"event_id\":\"" + onid + "\",\"idempotency_key\":\"" + onid + "\",\"type\":\"item.create\",\"payload\":\"online\",\"signature\":\"" + ts_hmac_sha256_hex("mysql-grant-secret", canon) + "\"}]}";
+  ts_require_contains(outbox_post(exe, port, online), "\"status\":\"applied\"", "online applied");
+  ts_require_eq(ts_source_scalar("mysql", "", "select count(*) from dbmesh_operations"), "3", "operations count");
+  ts_require_eq(ts_source_scalar("mysql", "", "select name from items where id = 10"), "mysql-v2", "item name");
+  ts_require_eq(ts_source_scalar("mysql", "", "select version from items where id = 10"), "5", "item version");
+  ts_require_eq(ts_source_scalar("mysql", "", "select deleted from items where id = 10"), "1", "item deleted");
+  ts_require_eq(ts_source_scalar("mysql", "", "select count(*) from dbmesh_inbox"), "2", "inbox count");
+  ts_require_eq(ts_source_scalar("mysql", "", "select used_events from dbmesh_grants where grant_id = 'og-my'"), "1", "grant used");
+  ts_cleanup();
+  print("ok");
+}

@@ -1,0 +1,235 @@
+#!/usr/bin/env seed
+// mTLS for provider/registry endpoints through the Seed TLS terminator
+// (replaces mtls-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn run_ok(args: List[string], cwd: string, label: string) -> string {
+  return ts_run_ok(args, cwd, label);
+}
+
+fn curl_call(args: List[string], ref code: string, ref status: int) {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sS"); push(ref a, "--max-time"); push(ref a, "5");
+  let i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  let o = "";
+  let e = "";
+  ts_run(a, "", ref o, ref e, ref status);
+  code = text_trim(o);
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-mtls-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let proxy = ts_path("tls_proxy");
+  let client = ts_path("mtls_client");
+  let src = ts_path("source.db");
+  let reg = ts_path("registry.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let b = List[string]();
+  push(ref b, seedc); push(ref b, "tls_proxy.sd"); push(ref b, proxy);
+  let ignored_p = run_ok(b, root + "/src", "compile tls_proxy");
+  b = List[string]();
+  push(ref b, seedc); push(ref b, "../tests/mtls_client.sd"); push(ref b, client);
+  let ignored_c = run_ok(b, root + "/src", "compile mtls_client");
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, proxy); push(ref ch, client);
+  let ignored_ch = run_ok(ch, "", "chmod mtls tools");
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+
+  let ca_key = ts_path("ca.key");
+  let ca_pem = ts_path("ca.pem");
+  let server_key = ts_path("server.key");
+  let server_csr = ts_path("server.csr");
+  let server_pem = ts_path("server.pem");
+  let client_key = ts_path("client.key");
+  let client_csr = ts_path("client.csr");
+  let client_pem = ts_path("client.pem");
+  let other_ca_key = ts_path("other-ca.key");
+  let other_ca_pem = ts_path("other-ca.pem");
+  let other_key = ts_path("other-client.key");
+  let other_csr = ts_path("other-client.csr");
+  let other_pem = ts_path("other-client.pem");
+  let server_ext = ts_path("server.ext");
+  let client_ext = ts_path("client.ext");
+  ts_write(server_ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n");
+  ts_write(client_ext, "extendedKeyUsage=clientAuth\nkeyUsage=digitalSignature\n");
+
+  let o = List[string]();
+  push(ref o, "openssl"); push(ref o, "req"); push(ref o, "-x509");
+  push(ref o, "-newkey"); push(ref o, "rsa:2048"); push(ref o, "-nodes");
+  push(ref o, "-keyout"); push(ref o, ca_key); push(ref o, "-out"); push(ref o, ca_pem);
+  push(ref o, "-days"); push(ref o, "2"); push(ref o, "-subj"); push(ref o, "/CN=DBMesh mTLS CA");
+  push(ref o, "-addext"); push(ref o, "basicConstraints=critical,CA:TRUE");
+  push(ref o, "-addext"); push(ref o, "keyUsage=critical,keyCertSign,cRLSign");
+  let ignored_o = run_ok(o, "", "openssl ca");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "req"); push(ref o, "-newkey"); push(ref o, "rsa:2048");
+  push(ref o, "-nodes"); push(ref o, "-keyout"); push(ref o, server_key);
+  push(ref o, "-out"); push(ref o, server_csr); push(ref o, "-subj"); push(ref o, "/CN=localhost");
+  let ignored_s = run_ok(o, "", "openssl server req");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "x509"); push(ref o, "-req");
+  push(ref o, "-in"); push(ref o, server_csr); push(ref o, "-CA"); push(ref o, ca_pem);
+  push(ref o, "-CAkey"); push(ref o, ca_key); push(ref o, "-CAcreateserial");
+  push(ref o, "-out"); push(ref o, server_pem); push(ref o, "-days"); push(ref o, "2");
+  push(ref o, "-extfile"); push(ref o, server_ext);
+  let ignored_sc = run_ok(o, "", "openssl server cert");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "req"); push(ref o, "-newkey"); push(ref o, "rsa:2048");
+  push(ref o, "-nodes"); push(ref o, "-keyout"); push(ref o, client_key);
+  push(ref o, "-out"); push(ref o, client_csr); push(ref o, "-subj"); push(ref o, "/CN=dbmesh-client");
+  let ignored_creq = run_ok(o, "", "openssl client req");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "x509"); push(ref o, "-req");
+  push(ref o, "-in"); push(ref o, client_csr); push(ref o, "-CA"); push(ref o, ca_pem);
+  push(ref o, "-CAkey"); push(ref o, ca_key); push(ref o, "-CAcreateserial");
+  push(ref o, "-out"); push(ref o, client_pem); push(ref o, "-days"); push(ref o, "2");
+  push(ref o, "-extfile"); push(ref o, client_ext);
+  let ignored_cc = run_ok(o, "", "openssl client cert");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "req"); push(ref o, "-x509");
+  push(ref o, "-newkey"); push(ref o, "rsa:2048"); push(ref o, "-nodes");
+  push(ref o, "-keyout"); push(ref o, other_ca_key); push(ref o, "-out"); push(ref o, other_ca_pem);
+  push(ref o, "-days"); push(ref o, "2"); push(ref o, "-subj"); push(ref o, "/CN=Other mTLS CA");
+  push(ref o, "-addext"); push(ref o, "basicConstraints=critical,CA:TRUE");
+  push(ref o, "-addext"); push(ref o, "keyUsage=critical,keyCertSign,cRLSign");
+  let ignored_oca = run_ok(o, "", "openssl other ca");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "req"); push(ref o, "-newkey"); push(ref o, "rsa:2048");
+  push(ref o, "-nodes"); push(ref o, "-keyout"); push(ref o, other_key);
+  push(ref o, "-out"); push(ref o, other_csr); push(ref o, "-subj"); push(ref o, "/CN=other-client");
+  let ignored_oreq = run_ok(o, "", "openssl other client req");
+  o = List[string]();
+  push(ref o, "openssl"); push(ref o, "x509"); push(ref o, "-req");
+  push(ref o, "-in"); push(ref o, other_csr); push(ref o, "-CA"); push(ref o, other_ca_pem);
+  push(ref o, "-CAkey"); push(ref o, other_ca_key); push(ref o, "-CAcreateserial");
+  push(ref o, "-out"); push(ref o, other_pem); push(ref o, "-days"); push(ref o, "2");
+  push(ref o, "-extfile"); push(ref o, client_ext);
+  let ignored_oc = run_ok(o, "", "openssl other client cert");
+
+  let p_port = ts_free_port(18960);
+  let pp_port = ts_free_port(p_port + 1);
+  let r_port = ts_free_port(pp_port + 1);
+  let rp_port = ts_free_port(r_port + 1);
+  ts_write(ts_path("provider.conf"), "kind=sqlite\nsqlite=" + src + "\nport=" +
+    str(p_port) + "\ntoken=secret\n");
+  ts_write(ts_path("registry.conf"), "kind=registry\nsqlite=" + reg + "\nport=" +
+    str(r_port) + "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(p_port) + "|secret\n");
+  let proxy_conf = "listen_port=@LP@\nbackend_port=@BP@\nbackend_host=127.0.0.1\ntls_cert=" +
+    server_pem + "\ntls_key=" + server_key + "\nclient_ca=" + ca_pem + "\n";
+  ts_write(ts_path("provider-proxy.conf"),
+    ts_replace_all(ts_replace_all(proxy_conf, "@LP@", str(pp_port)), "@BP@", str(p_port)));
+  ts_write(ts_path("registry-proxy.conf"),
+    ts_replace_all(ts_replace_all(proxy_conf, "@LP@", str(rp_port)), "@BP@", str(r_port)));
+
+  let p_out = ts_path("provider.out");
+  let r_out = ts_path("registry.out");
+  let pp_out = ts_path("provider-proxy.out");
+  let rp_out = ts_path("registry-proxy.out");
+  let p_pid = ts_start_provider(exe, ts_path("provider.conf"), p_out);
+  ts_pid2(p_pid);
+  let r_pid = ts_start_service(exe, "registry-serve", ts_path("registry.conf"), r_out);
+  ts_pid3(r_pid);
+  let pa = List[string]();
+  push(ref pa, proxy); push(ref pa, ts_path("provider-proxy.conf"));
+  let pp_pid = 0;
+  ts_spawn(pa, "", ts_empty_env(), pp_out, ref pp_pid);
+  ts_pid4(pp_pid);
+  let ra = List[string]();
+  push(ref ra, proxy); push(ref ra, ts_path("registry-proxy.conf"));
+  let rp_pid = 0;
+  ts_spawn(ra, "", ts_empty_env(), rp_out, ref rp_pid);
+  ts_pid1(rp_pid);
+  let ready = false;
+  let i = 0;
+  while i < 100 {
+    if text_contains(ts_read_or(p_out, ""), "listening") &&
+       text_contains(ts_read_or(r_out, ""), "listening") &&
+       text_contains(ts_read_or(pp_out, ""), "tls-proxy: listening") &&
+       text_contains(ts_read_or(rp_out, ""), "tls-proxy: listening") {
+      ready = true; i = 100;
+    } else { sleep_ms(100); i = i + 1; }
+  }
+  if !ready { ts_fail("mtls services did not start"); }
+
+  let valid = List[string]();
+  push(ref valid, "--cacert"); push(ref valid, ca_pem);
+  push(ref valid, "--cert"); push(ref valid, client_pem);
+  push(ref valid, "--key"); push(ref valid, client_key);
+  let other = List[string]();
+  push(ref other, "--cacert"); push(ref other, ca_pem);
+  push(ref other, "--cert"); push(ref other, other_pem);
+  push(ref other, "--key"); push(ref other, other_key);
+  let code = "";
+  let status = 0;
+  let hargs = List[string]();
+  let i2 = 0;
+  while i2 < len(valid) { push(ref hargs, get(ref valid, i2)); i2 = i2 + 1; }
+  push(ref hargs, "-o"); push(ref hargs, ts_path("health.json"));
+  push(ref hargs, "-w"); push(ref hargs, "%{http_code}");
+  push(ref hargs, "https://localhost:" + str(pp_port) + "/v1/health");
+  curl_call(hargs, ref code, ref status);
+  ts_require_eq(code, "200", "provider mTLS health");
+  ts_require_contains(ts_read_or(ts_path("health.json"), ""), "\"status\":\"ok\"", "provider health body");
+  let nc = List[string]();
+  push(ref nc, "--cacert"); push(ref nc, ca_pem);
+  push(ref nc, "-o"); push(ref nc, "/dev/null");
+  push(ref nc, "https://localhost:" + str(pp_port) + "/v1/health");
+  curl_call(nc, ref code, ref status);
+  ts_require(status != 0, "provider accepted client without cert");
+  let oc = List[string]();
+  let i3 = 0;
+  while i3 < len(other) { push(ref oc, get(ref other, i3)); i3 = i3 + 1; }
+  push(ref oc, "-o"); push(ref oc, "/dev/null");
+  push(ref oc, "https://localhost:" + str(pp_port) + "/v1/health");
+  curl_call(oc, ref code, ref status);
+  ts_require(status != 0, "provider accepted untrusted client cert");
+  let schema_args = List[string]();
+  i3 = 0;
+  while i3 < len(valid) { push(ref schema_args, get(ref valid, i3)); i3 = i3 + 1; }
+  push(ref schema_args, "-H"); push(ref schema_args, "Authorization: Bearer secret");
+  let schema = ts_curl(schema_args, "https://localhost:" + str(pp_port) + "/v1/datasets/items/schema");
+  ts_require_contains(schema, "\"schema_version\"", "provider mTLS schema");
+  let rh = List[string]();
+  i3 = 0;
+  while i3 < len(valid) { push(ref rh, get(ref valid, i3)); i3 = i3 + 1; }
+  push(ref rh, "-o"); push(ref rh, ts_path("registry.json"));
+  push(ref rh, "-w"); push(ref rh, "%{http_code}");
+  push(ref rh, "https://localhost:" + str(rp_port) + "/v1/registry/health");
+  curl_call(rh, ref code, ref status);
+  ts_require_eq(code, "200", "registry mTLS health");
+  ts_require_contains(ts_read_or(ts_path("registry.json"), ""), "\"status\":\"ok\"", "registry health body");
+  let rnc = List[string]();
+  push(ref rnc, "--cacert"); push(ref rnc, ca_pem);
+  push(ref rnc, "-o"); push(ref rnc, "/dev/null");
+  push(ref rnc, "https://localhost:" + str(rp_port) + "/v1/registry/health");
+  curl_call(rnc, ref code, ref status);
+  ts_require(status != 0, "registry accepted client without cert");
+  let rprov = List[string]();
+  i3 = 0;
+  while i3 < len(valid) { push(ref rprov, get(ref valid, i3)); i3 = i3 + 1; }
+  push(ref rprov, "-H"); push(ref rprov, "Authorization: Bearer regsecret");
+  let pdata = ts_curl(rprov, "https://localhost:" + str(rp_port) + "/v1/registry/providers");
+  ts_require_contains(pdata, "\"providers\"", "registry mTLS providers");
+  let c1 = List[string]();
+  push(ref c1, client); push(ref c1, str(pp_port)); push(ref c1, ca_pem);
+  push(ref c1, client_pem); push(ref c1, client_key);
+  ts_require_eq(text_trim(ts_run_ok(c1, "", "mtls client valid")), "ok", "valid client");
+  let c2 = List[string]();
+  push(ref c2, client); push(ref c2, str(pp_port)); push(ref c2, ca_pem);
+  push(ref c2, "none"); push(ref c2, "none");
+  ts_require_eq(text_trim(ts_run_ok(c2, "", "mtls client no cert")), "rejected", "no cert client");
+  let c3 = List[string]();
+  push(ref c3, client); push(ref c3, str(pp_port)); push(ref c3, ca_pem);
+  push(ref c3, other_pem); push(ref c3, other_key);
+  ts_require_eq(text_trim(ts_run_ok(c3, "", "mtls client other cert")), "rejected", "untrusted client");
+  ts_cleanup();
+  print("ok");
+}

@@ -1,0 +1,122 @@
+#!/usr/bin/env seed
+// Per-event and cumulative value limits on offline grants (replaces
+// grant-value-e2e.sd and grant-value-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn offline_body(grant_json: string, event_id: string, payload: string,
+    sig: string) -> string {
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"item.create\",\"payload\":" +
+    ts_json_quote(payload) + ",\"signature\":\"" + sig + "\"}]}";
+}
+
+fn issue_grant(auth: List[string], base: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + "/v1/offline-grants");
+}
+
+fn post_event(exe: string, port: int, grant_json: string, event_id: string,
+    payload: string) -> string {
+  let sig = ts_hmac_sha256_hex("grantsig",
+    canonical(event_id, event_id, "item.create", payload));
+  let body = offline_body(grant_json, event_id, payload, sig);
+  let r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, body);
+  return ts_exe(exe, r, "", "outbox-post");
+}
+
+fn inbox(exe: string, provider: string, src: string) -> string {
+  if provider == "sqlite" {
+    let r = List[string]();
+    push(ref r, "inbox-count"); push(ref r, src);
+    return text_trim(ts_exe(exe, r, "", "inbox-count"));
+  }
+  return ts_source_scalar(provider, src, "select count(*) from dbmesh_inbox");
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-grant-value-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let port = ts_free_port(18760);
+  let conf_text = keys + "\nport=" + str(port) +
+    "\ntoken=secret\ngrant_secret=grantsig\ngrant_ttl_seconds=3600\n" +
+    "grant_max_value=200.00\ngrant_max_total_value=300.00\n";
+  ts_write(conf, conf_text);
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let auth = ts_empty_env();
+  let grant = issue_grant(auth, base,
+    "{\"grant_id\":\"gv1\",\"device_id\":\"pdv\",\"allowed_operations\":[\"item.create\"],\"max_events\":10,\"max_value\":\"100.00\",\"max_total_value\":\"150.00\"}");
+  ts_require_contains(grant, "\"max_value\":\"100.00\"", "grant max value");
+  ts_require_contains(grant, "\"max_total_value\":\"150.00\"", "grant max total");
+  let cap = issue_grant(auth, base,
+    "{\"grant_id\":\"gv3\",\"device_id\":\"pdv\",\"allowed_operations\":[\"item.create\"],\"max_events\":10,\"max_value\":\"500.00\",\"max_total_value\":\"600.00\"}");
+  ts_require_contains(cap, "\"max_value\":\"200.00\"", "grant capped value");
+  ts_require_contains(cap, "\"max_total_value\":\"300.00\"", "grant capped total");
+
+  let r = post_event(exe, port, grant, "gv-e1", "{\"id\":1,\"price\":\"50.00\"}");
+  ts_require_contains(r, "\"status\":\"applied\"", "gv-e1 applied");
+  ts_require_eq(inbox(exe, provider, src), "1", "inbox 1");
+  r = post_event(exe, port, grant, "gv-e2", "{\"id\":2,\"price\":\"120.00\"}");
+  ts_require_contains(r, "GRANT_VALUE_EXCEEDED", "per-event value exceeded");
+  ts_require_eq(inbox(exe, provider, src), "1", "inbox after exceeded");
+  r = post_event(exe, port, grant, "gv-e3", "{\"id\":3,\"price\":\"110.00\"}");
+  ts_require_contains(r, "GRANT_VALUE_EXCEEDED", "per-event value exceeded 2");
+  ts_require_eq(inbox(exe, provider, src), "1", "inbox after exceeded 2");
+  r = post_event(exe, port, grant, "gv-e4", "{\"id\":4,\"price\":\"90.00\"}");
+  ts_require_contains(r, "\"status\":\"applied\"", "gv-e4 applied");
+  ts_require_eq(inbox(exe, provider, src), "2", "inbox 2");
+  r = post_event(exe, port, grant, "gv-e5", "{\"id\":5,\"price\":\"20.00\"}");
+  ts_require_contains(r, "GRANT_TOTAL_VALUE_EXCEEDED", "total value exceeded");
+  ts_require_eq(inbox(exe, provider, src), "2", "inbox after total exceeded");
+  r = post_event(exe, port, grant, "gv-e6", "{\"id\":6,\"name\":\"no-price\"}");
+  ts_require_contains(r, "GRANT_VALUE_REQUIRED", "missing price");
+  ts_require_eq(inbox(exe, provider, src), "2", "inbox after missing price");
+  r = post_event(exe, port, grant, "gv-e7", "{\"id\":7,\"price\":\"abc\"}");
+  ts_require_contains(r, "GRANT_VALUE_REQUIRED", "invalid price");
+  ts_require_eq(inbox(exe, provider, src), "2", "inbox after invalid price");
+  ts_require_eq(ts_source_scalar(provider, src,
+    "select used_value from dbmesh_grants where grant_id = 'gv1'"), "14000", "used value cents");
+
+  let unlimited = issue_grant(auth, base,
+    "{\"grant_id\":\"gv2\",\"device_id\":\"pdv\",\"allowed_operations\":[\"item.create\"],\"max_events\":5}");
+  ts_require_contains(unlimited, "\"max_value\":\"200.00\"", "default max value");
+  r = post_event(exe, port, unlimited, "gv-e8", "{\"id\":8,\"price\":\"199.00\"}");
+  ts_require_contains(r, "\"status\":\"applied\"", "unlimited applied");
+  ts_require_eq(inbox(exe, provider, src), "3", "inbox 3");
+
+  let tampered = ts_replace_all(grant, "\"max_value\":\"100.00\"", "\"max_value\":\"999.00\"");
+  let payload9 = "{\"id\":9,\"price\":\"1.00\"}";
+  let sig9 = ts_hmac_sha256_hex("grantsig",
+    canonical("gv-e9", "gv-e9", "item.create", payload9));
+  let body9 = offline_body(tampered, "gv-e9", payload9, sig9);
+  let ta = List[string]();
+  push(ref ta, "outbox-post"); push(ref ta, str(port)); push(ref ta, "secret"); push(ref ta, body9);
+  let resp9 = ts_exe(exe, ta, "", "outbox-post tampered");
+  ts_require_contains(resp9, "403 ", "tampered grant status");
+  ts_require_contains(resp9, "GRANT_SIGNATURE_INVALID", "tampered grant");
+  ts_require_eq(inbox(exe, provider, src), "3", "inbox after tampered");
+  ts_cleanup();
+  print("ok (" + provider + " grant-value)");
+}

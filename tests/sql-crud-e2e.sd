@@ -1,0 +1,252 @@
+#!/usr/bin/env seed
+// SQL-CRUD phases: /v1/exec params/dialect, /v1/batch, /v1/transaction,
+// deferred sessions, OpenAPI/pg-api/policy guard and dataset mounts
+// (replaces sql-crud-e2e.sd and sql-crud-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn post_curl(base: string, path: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + path);
+}
+
+fn status_curl(base: string, path: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl_code(extra, base + path);
+}
+
+fn scalar(provider: string, src: string, sql: string) -> string {
+  return ts_source_scalar(provider, src, sql);
+}
+
+fn create_session(base: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  let resp = ts_curl(extra, base + "/v1/transaction/sessions");
+  return ts_json_string(resp, "session_id");
+}
+
+fn base_conf(keys: string, port: int, catalog: string) -> string {
+  return keys + "\nport=" + str(port) +
+    "\ntoken=secret\ngrant_secret=grantsig\nsql_allow_write=1\n" +
+    "sql_require_where=1\nsql_max_affected=100\nsql_max_batch=10\n" +
+    "mount=catalog|sqlite|" + catalog + "|items\n";
+}
+
+fn too_many_body() -> string {
+  let s = "{\"statements\":[";
+  let i = 0;
+  while i < 11 {
+    if i > 0 { s = s + ","; }
+    s = s + "{\"sql\":\"select 1\"}";
+    i = i + 1;
+  }
+  return s + "]}";
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-sql-crud-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let catalog = ts_path("catalog.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, catalog);
+  let ignored_cat = ts_exe(exe, r, "", "seed catalog");
+  let port = ts_free_port(18970);
+  ts_write(conf, base_conf(keys, port, catalog));
+  let pid = ts_start_provider(exe, conf, out_log);
+  ts_pid2(pid);
+  let base = "http://127.0.0.1:" + str(port);
+
+  let resp = post_curl(base, "/v1/exec",
+    "{\"sql\":\"select id, name from items where id = $1\",\"params\":[1]}");
+  ts_require_contains(resp, "\"row_count\":1", "exec param 1");
+  ts_require_contains(resp, "\"alpha\"", "exec alpha");
+  resp = post_curl(base, "/v1/exec",
+    "{\"sql\":\"select id from items where id = ?\",\"params\":[2]}");
+  ts_require_contains(resp, "\"row_count\":1", "exec param 2");
+  resp = post_curl(base, "/v1/exec",
+    "{\"sql\":\"update items set price = ? where id = ?\",\"params\":[\"11.00\",1]}");
+  ts_require_contains(resp, "\"affected\":1", "exec update");
+  ts_require_eq(scalar(provider, src, "select price from items where id = 1"), "11.00", "updated price");
+  resp = post_curl(base, "/v1/exec",
+    "{\"sql\":\"insert into items (id,name,price,version,deleted) values ($1,$2,$3,$4,0)\",\"params\":[50,\"zeta\",\"50.00\",50]}");
+  ts_require_contains(resp, "\"affected\":1", "exec insert");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 50"), "1", "inserted row");
+  resp = post_curl(base, "/v1/exec",
+    "{\"sql\":\"delete from items where id = ?\",\"params\":[50]}");
+  ts_require_contains(resp, "\"affected\":1", "exec delete");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 50"), "0", "deleted row");
+  resp = post_curl(base, "/v1/exec", "{\"sql\":\"update items set price = ?\",\"params\":[\"1.00\"]}");
+  ts_require_contains(resp, "SQL_WHERE_REQUIRED", "update without where");
+  resp = post_curl(base, "/v1/exec", "{\"sql\":\"delete from items\"}");
+  ts_require_contains(resp, "SQL_WHERE_REQUIRED", "delete without where");
+  resp = post_curl(base, "/v1/exec", "{\"sql\":\"select pg_read_file('x')\"}");
+  ts_require_contains(resp, "SQL_FUNCTION_NOT_ALLOWED", "disallowed function");
+  resp = post_curl(base, "/v1/exec", "{\"sql\":\"select id from items; drop table items\"}");
+  ts_require_contains(resp, "SQL_MULTIPLE_STATEMENTS", "multiple statements");
+  resp = post_curl(base, "/v1/exec", "{\"sql\":\"drop table items\"}");
+  ts_require_contains(resp, "SQL_STATEMENT_NOT_ALLOWED", "drop table");
+  if provider != "mysql" {
+    resp = post_curl(base, "/v1/exec",
+      "{\"sql\":\"insert into items (id,name,price,version,deleted) values ($1,$2,$3,$4,0) returning id\",\"params\":[51,\"ret\",\"1.00\",51]}");
+    ts_require_contains(resp, "\"row_count\":1", "insert returning");
+    ts_require_eq(scalar(provider, src, "select count(*) from items where id = 51"), "1", "returning row");
+  }
+  resp = post_curl(base, "/v1/sql", "{\"sql\":\"select id from items where id = 1\"}");
+  ts_require_contains(resp, "\"row_count\":1", "restricted sql");
+  resp = post_curl(base, "/v1/sql", "{\"sql\":\"select count(*) from items\"}");
+  ts_require_contains(resp, "SQL_FUNCTIONS_NOT_ALLOWED", "restricted function");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let audit = ts_curl(auth, base + "/v1/audit?limit=50");
+  ts_require_contains(audit, "\"action\":\"sql.exec\"", "sql exec audit");
+
+  resp = post_curl(base, "/v1/batch",
+    "{\"transaction\":true,\"statements\":[{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[60,\"b1\",\"1.00\",60]},{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[61,\"b2\",\"1.00\",61]}]}");
+  ts_require_contains(resp, "\"transaction\":true", "batch transaction");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id in (60,61)"), "2", "batch inserted");
+  resp = post_curl(base, "/v1/batch",
+    "{\"transaction\":true,\"statements\":[{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[62,\"b3\",\"1.00\",62]},{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[60,\"dup\",\"1.00\",60]}]}");
+  ts_require_contains(resp, "BATCH_FAILED", "batch failed rollback");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 62"), "0", "batch rollback");
+  resp = post_curl(base, "/v1/transaction",
+    "{\"statements\":[{\"sql\":\"update items set price = ? where id = ?\",\"params\":[\"12.00\",1]},{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[63,\"b4\",\"1.00\",63]}]}");
+  ts_require_contains(resp, "\"success\":true", "transaction success");
+  ts_require_eq(scalar(provider, src, "select price from items where id = 1"), "12.00", "transaction update");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 63"), "1", "transaction insert");
+  resp = post_curl(base, "/v1/batch", too_many_body());
+  ts_require_contains(resp, "BATCH_TOO_LARGE", "batch too large");
+
+  let sid = create_session(base);
+  resp = post_curl(base, "/v1/transaction/sessions/" + sid + "/query",
+    "{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[70,\"s1\",\"1.00\",70]}");
+  ts_require_contains(resp, "\"mode\":\"interactive\"", "session mode");
+  ts_require_contains(resp, "\"affected\":1", "session insert");
+  resp = post_curl(base, "/v1/transaction/sessions/" + sid + "/query",
+    "{\"sql\":\"select count(*) from items where id = 70\"}");
+  ts_require_contains(resp, "\"rows\":[[1]]", "session sees uncommitted");
+  resp = ts_curl(auth, base + "/v1/transaction/sessions");
+  // POST existing session should be rejected; use POST explicitly.
+  let busy = List[string]();
+  push(ref busy, "-X"); push(ref busy, "POST");
+  push(ref busy, "-H"); push(ref busy, "Authorization: Bearer secret");
+  resp = ts_curl(busy, base + "/v1/transaction/sessions");
+  ts_require_contains(resp, "SESSION_BUSY", "session busy");
+  resp = post_curl(base, "/v1/transaction/sessions/" + sid + "/query",
+    "{\"sql\":\"update items set price = ? where id = ?\",\"params\":[\"13.00\",1]}");
+  ts_require_contains(resp, "\"affected\":1", "session update");
+  resp = post_curl(base, "/v1/transaction/sessions/" + sid + "/commit", "{}");
+  ts_require_contains(resp, "\"committed\":true", "session commit");
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 70"), "1", "committed insert");
+  ts_require_eq(scalar(provider, src, "select price from items where id = 1"), "13.00", "committed update");
+
+  let sid2 = create_session(base);
+  let ignored_q = post_curl(base, "/v1/transaction/sessions/" + sid2 + "/query",
+    "{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[71,\"s2\",\"1.00\",71]}");
+  let del = List[string]();
+  push(ref del, "-X"); push(ref del, "DELETE");
+  push(ref del, "-H"); push(ref del, "Authorization: Bearer secret");
+  let ignored_del = ts_curl(del, base + "/v1/transaction/sessions/" + sid2);
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 71"), "0", "rollback discards");
+  let sid3 = create_session(base);
+  let ignored_q3 = post_curl(base, "/v1/transaction/sessions/" + sid3 + "/query",
+    "{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[72,\"s3\",\"1.00\",72]}");
+  resp = post_curl(base, "/v1/transaction/sessions/" + sid3 + "/query",
+    "{\"sql\":\"insert into items (id,name,price,version,deleted) values (?,?,?,?,0)\",\"params\":[70,\"dup\",\"1.00\",70]}");
+  ts_require_contains(resp, "\"success\":false", "failed session statement");
+  let ignored_del3 = ts_curl(del, base + "/v1/transaction/sessions/" + sid3);
+  ts_require_eq(scalar(provider, src, "select count(*) from items where id = 72"), "0", "failed session rollback");
+  resp = post_curl(base, "/v1/transaction/sessions/nope/commit", "{}");
+  ts_require_contains(resp, "SESSION_NOT_FOUND", "session not found");
+
+  let exp_port = ts_free_port(port + 1);
+  let exp_conf = ts_path("exp.conf");
+  ts_write(exp_conf, keys + "\nport=" + str(exp_port) +
+    "\ntoken=secret\nsql_allow_write=1\nsql_session_ttl_ms=200\n");
+  let exp_pid = ts_start_provider(exe, exp_conf, ts_path("exp.out"));
+  let exp_base = "http://127.0.0.1:" + str(exp_port);
+  let sid4 = create_session(exp_base);
+  let ignored_expq = post_curl(exp_base, "/v1/transaction/sessions/" + sid4 + "/query",
+    "{\"sql\":\"select 1\"}");
+  sleep_ms(400);
+  resp = post_curl(exp_base, "/v1/transaction/sessions/" + sid4 + "/query",
+    "{\"sql\":\"select 1\"}");
+  ts_require_contains(resp, "SESSION_NOT_FOUND", "session expiry");
+  ts_stop_provider(exp_pid);
+
+  let spec = ts_curl(ts_empty_env(), base + "/openapi.json");
+  ts_require_contains(spec, "\"openapi\":\"3.0.0\"", "openapi server");
+  ts_require_contains(spec, "/v1/exec", "openapi exec");
+  let docs = ts_curl(ts_empty_env(), base + "/docs");
+  ts_require_contains(docs, "DBMesh API", "docs");
+  resp = post_curl(base, "/pg/v1/query",
+    "{\"database\":\"seed\",\"query\":\"select id from items where id = $1\",\"params\":[1]}");
+  ts_require_contains(resp, "\"row_count\":1", "pg api query");
+  ts_require_eq(ts_curl_code(ts_empty_env(), base + "/pg/health"), "200", "pg health");
+  let dbs = ts_curl(auth, base + "/v1/databases");
+  ts_require_contains(dbs, "\"name\":\"items\"", "databases items");
+  ts_require_contains(dbs, "\"name\":\"catalog\"", "databases catalog");
+
+  let ro_port = ts_free_port(exp_port + 1);
+  let ro_conf = ts_path("ro.conf");
+  ts_write(ro_conf, keys + "\nport=" + str(ro_port) +
+    "\ntoken=secret\nsql_allow_write=0\n");
+  let ro_pid = ts_start_provider(exe, ro_conf, ts_path("ro.out"));
+  let ro_base = "http://127.0.0.1:" + str(ro_port);
+  resp = post_curl(ro_base, "/v1/exec",
+    "{\"sql\":\"update items set price = ? where id = 1\",\"params\":[\"1.00\"]}");
+  ts_require_contains(resp, "SQL_WRITE_DISABLED", "write disabled");
+  ts_stop_provider(ro_pid);
+
+  let pol_port = ts_free_port(ro_port + 1);
+  let pol_conf = ts_path("pol.conf");
+  ts_write(pol_conf, keys + "\nport=" + str(pol_port) +
+    "\ntoken=secret\nwrite_mode=none\nsql_allow_write=1\ntenant_column=tenant_id\ntenant_value=acme\n");
+  let pol_pid = ts_start_provider(exe, pol_conf, ts_path("pol.out"));
+  let pol_base = "http://127.0.0.1:" + str(pol_port);
+  resp = post_curl(pol_base, "/v1/exec", "{\"sql\":\"select 1\"}");
+  ts_require_contains(resp, "SQL_POLICY_CONFLICT", "policy conflict");
+  ts_stop_provider(pol_pid);
+
+  let wrong = "postgres";
+  if provider != "sqlite" { wrong = "sqlite"; }
+  let dial_port = ts_free_port(pol_port + 1);
+  let dial_conf = ts_path("dial.conf");
+  ts_write(dial_conf, keys + "\nport=" + str(dial_port) +
+    "\ntoken=secret\nsql_allow_write=1\nsql_dialect=" + wrong + "\n");
+  let dial_pid = ts_start_provider(exe, dial_conf, ts_path("dial.out"));
+  let dial_base = "http://127.0.0.1:" + str(dial_port);
+  resp = post_curl(dial_base, "/v1/exec", "{\"sql\":\"select 1\"}");
+  ts_require_contains(resp, "DIALECT_MISMATCH", "dialect mismatch");
+  ts_stop_provider(dial_pid);
+
+  resp = post_curl(base, "/v1/datasets/catalog/sql",
+    "{\"sql\":\"select id, name from items where id = 1\"}");
+  ts_require_contains(resp, "\"alpha\"", "dataset sql");
+  resp = post_curl(base, "/v1/exec",
+    "{\"dataset\":\"catalog\",\"sql\":\"select id, name from items where id = 2\"}");
+  ts_require_contains(resp, "\"beta\"", "exec dataset");
+  resp = post_curl(base, "/v1/exec", "{\"dataset\":\"missing\",\"sql\":\"select 1\"}");
+  ts_require_contains(resp, "DATASET_NOT_FOUND", "dataset missing");
+  resp = post_curl(base, "/v1/batch",
+    "{\"dataset\":\"catalog\",\"statements\":[{\"sql\":\"select id from items where id = 1\"}]}");
+  ts_require_contains(resp, "\"success\":true", "batch dataset");
+  ts_cleanup();
+  print("ok (" + provider + " sql-crud)");
+}

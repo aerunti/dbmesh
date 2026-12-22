@@ -1,0 +1,297 @@
+#!/usr/bin/env seed
+// Tiny pure-Seed reverse proxy for checksum-e2e: forwards GET requests to a
+// DBMesh provider and corrupts or strips batch checksums.
+// Usage: checksum_proxy.sd TARGET_URL LISTEN_PORT MODE
+
+import "std.os";
+
+fn find_at(text: string, needle: string) -> int {
+  let i = 0;
+  while i + len(needle) <= len(text) {
+    let j = 0;
+    while j < len(needle) && byte_at(text, i + j) == byte_at(needle, j) { j = j + 1; }
+    if j == len(needle) { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+
+fn contains_at(text: string, pos: int, lit: string) -> bool {
+  if pos < 0 || pos + len(lit) > len(text) { return false; }
+  let j = 0;
+  while j < len(lit) {
+    if byte_at(text, pos + j) != byte_at(lit, j) { return false; }
+    j = j + 1;
+  }
+  return true;
+}
+
+fn starts_ci(line: string, prefix: string) -> bool {
+  if len(line) < len(prefix) { return false; }
+  let i = 0;
+  while i < len(prefix) {
+    let a = byte_at(line, i);
+    let b = byte_at(prefix, i);
+    if a >= 65 && a <= 90 { a = a + 32; }
+    if b >= 65 && b <= 90 { b = b + 32; }
+    if a != b { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn parse_target_port(url: string) -> int {
+  let p = len(url) - 1;
+  while p >= 0 && byte_at(url, p) >= 48 && byte_at(url, p) <= 57 { p = p - 1; }
+  if p + 1 >= len(url) { return 0; }
+  return int(url[p + 1 .. len(url)]);
+}
+
+fn write_all(ref socket: file, data: string) {
+  let written = 0;
+  let guard = 0;
+  while written < len(data) && guard < 100000 {
+    match net_try_write(socket, data[written .. len(data)]) {
+      Result.Ok(n) => {
+        if n <= 0 { return; }
+        written = written + n;
+      }
+      Result.Err(_) => { return; }
+    }
+    guard = guard + 1;
+  }
+}
+
+fn read_request(ref socket: file) -> string {
+  let out = "";
+  let guard = 0;
+  while guard < 64 {
+    if find_at(out, "\r\n\r\n") >= 0 { return out; }
+    let chunk = net_read(socket, 65536);
+    if len(chunk) == 0 { return out; }
+    out = out + chunk;
+    guard = guard + 1;
+  }
+  return out;
+}
+
+fn replace_first(text: string, from: string, to: string) -> string {
+  let at = find_at(text, from);
+  if at < 0 { return text; }
+  return text[0 .. at] + to + text[at + len(from) .. len(text)];
+}
+
+fn is_hex(c: int) -> bool {
+  return (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+}
+
+fn strip_checksums(body: string) -> string {
+  let out = Buf();
+  let marker = ",\"checksum\":\"";
+  let i = 0;
+  while i < len(body) {
+    if contains_at(body, i, marker) {
+      let p = i + len(marker);
+      let start = p;
+      while p < len(body) && is_hex(byte_at(body, p)) { p = p + 1; }
+      if p > start && p < len(body) && byte_at(body, p) == 34 {
+        i = p + 1;
+      } else {
+        append_u8(ref out, byte_at(body, i));
+        i = i + 1;
+      }
+    } else {
+      append_u8(ref out, byte_at(body, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn split_head_body(resp: string, ref head: string, ref body: string) -> bool {
+  let at = find_at(resp, "\r\n\r\n");
+  if at < 0 { return false; }
+  head = resp[0 .. at];
+  body = resp[at + 4 .. len(resp)];
+  return true;
+}
+
+
+fn has_header_ci(head: string, prefix: string) -> bool {
+  let start = 0;
+  let i = 0;
+  while i <= len(head) {
+    if i == len(head) || (byte_at(head, i) == 13 && i + 1 < len(head) && byte_at(head, i + 1) == 10) {
+      let line = head[start .. i];
+      if starts_ci(line, prefix) { return true; }
+      i = i + 1;
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn decode_chunked(body: string) -> string {
+  let out = "";
+  let p = 0;
+  let guard = 0;
+  while p < len(body) && guard < 100000 {
+    let line_end = find_at(body[p .. len(body)], "\r\n");
+    if line_end < 0 { return out; }
+    let size_line = body[p .. p + line_end];
+    let semi = find_at(size_line, ";");
+    if semi >= 0 { size_line = size_line[0 .. semi]; }
+    let n = 0;
+    let k = 0;
+    while k < len(size_line) {
+      let c = byte_at(size_line, k);
+      let d = 0 - 1;
+      if c >= 48 && c <= 57 { d = c - 48; }
+      else if c >= 97 && c <= 102 { d = c - 87; }
+      else if c >= 65 && c <= 70 { d = c - 55; }
+      if d < 0 { break; }
+      n = n * 16 + d;
+      k = k + 1;
+    }
+    p = p + line_end + 2;
+    if n == 0 { return out; }
+    if p + n > len(body) { return out; }
+    out = out + body[p .. p + n];
+    p = p + n + 2;
+    guard = guard + 1;
+  }
+  return out;
+}
+
+fn response_complete(resp: string) -> bool {
+  let at = find_at(resp, "\r\n\r\n");
+  if at < 0 { return false; }
+  let head = resp[0 .. at];
+  let lower = "";
+  let i = 0;
+  while i < len(head) {
+    let c = byte_at(head, i);
+    if c >= 65 && c <= 90 { c = c + 32; }
+    let b = Buf();
+    append_u8(ref b, c);
+    lower = lower + str(bytes(b));
+    i = i + 1;
+  }
+  let marker = "content-length:";
+  let pos = find_at(lower, marker);
+  if pos < 0 { return false; }
+  let p = pos + len(marker);
+  while p < len(lower) && (byte_at(lower, p) == 32 || byte_at(lower, p) == 9) { p = p + 1; }
+  let start = p;
+  while p < len(lower) && byte_at(lower, p) >= 48 && byte_at(lower, p) <= 57 { p = p + 1; }
+  if p == start { return false; }
+  let want = int(lower[start .. p]);
+  return len(resp) >= at + 4 + want;
+}
+
+fn handle_client(client: file, target_port: int, mode: string) {
+  let sock = client;
+  let request = read_request(ref sock);
+  if len(request) == 0 { close(sock); return; }
+  let req_head = request;
+  let at = find_at(request, "\r\n\r\n");
+  if at >= 0 { req_head = request[0 .. at]; }
+  let lines = List[string]();
+  let start = 0;
+  let i = 0;
+  while i <= len(req_head) {
+    if i == len(req_head) || (byte_at(req_head, i) == 13 && i + 1 < len(req_head) && byte_at(req_head, i + 1) == 10) {
+      push(ref lines, req_head[start .. i]);
+      i = i + 1;
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  let out_req = "";
+  i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) > 0 && !starts_ci(line, "connection:") && !starts_ci(line, "proxy-connection:") {
+      out_req = out_req + line + "\r\n";
+    }
+    i = i + 1;
+  }
+  out_req = out_req + "Connection: close\r\n\r\n";
+  let addr = buffer(4);
+  addr[0] = 127;
+  addr[3] = 1;
+  match net_connect(addr, target_port) {
+    Result.Ok(upstream) => {
+      write_all(ref upstream, out_req);
+      let resp = "";
+      let guard = 0;
+      while guard < 10000 {
+        if response_complete(resp) { guard = 10000; } else {
+          let chunk = net_read(upstream, 65536);
+          if len(chunk) == 0 { guard = 10000; } else { resp = resp + chunk; }
+        }
+        guard = guard + 1;
+      }
+      close(upstream);
+      let head = "";
+      let body = "";
+      if split_head_body(resp, ref head, ref body) {
+        if has_header_ci(head, "transfer-encoding:") { body = decode_chunked(body); }
+        let target = "127.0.0.1:" + str(target_port);
+        let rl = head;
+        let nl = find_at(head, "\r\n");
+        if nl >= 0 { rl = head[0 .. nl]; }
+        if mode == "corrupt" {
+          if find_at(body, "\"rows\"") >= 0 { body = replace_first(body, "\"alpha\"", "\"alphx\""); }
+        } else if mode == "strip" {
+          body = strip_checksums(body);
+        }
+        let out_head = rl + "\r\n";
+        let hlines = List[string]();
+        let rest = "";
+        if nl >= 0 { rest = head[nl + 2 .. len(head)]; }
+        let s2 = 0;
+        let k = 0;
+        while k <= len(rest) {
+          if k == len(rest) || (byte_at(rest, k) == 13 && k + 1 < len(rest) && byte_at(rest, k + 1) == 10) {
+            let line = rest[s2 .. k];
+            if len(line) > 0 && !starts_ci(line, "content-length:") &&
+               !starts_ci(line, "transfer-encoding:") && !starts_ci(line, "connection:") {
+              out_head = out_head + line + "\r\n";
+            }
+            k = k + 1;
+            s2 = k + 1;
+          }
+          k = k + 1;
+        }
+        out_head = out_head + "Content-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n";
+        write_all(ref sock, out_head + body);
+      }
+    }
+    Result.Err(_) => { }
+  }
+  close(sock);
+}
+
+fn main() {
+  let a = args();
+  if len(a) != 3 { die("usage: checksum_proxy.sd TARGET_URL LISTEN_PORT MODE"); }
+  let target_port = parse_target_port(get(ref a, 0));
+  let listen_port = int(get(ref a, 1));
+  let mode = get(ref a, 2);
+  let addr = buffer(4);
+  addr[0] = 127;
+  addr[3] = 1;
+  match net_listen(addr, listen_port) {
+    Result.Err(error) => { die("listen failed: " + error); }
+    Result.Ok(listener) => {
+      while true {
+        match net_accept(listener) {
+          Result.Ok(client) => { handle_client(client, target_port, mode); }
+          Result.Err(_) => { }
+        }
+      }
+    }
+  }
+}

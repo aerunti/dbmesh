@@ -1,0 +1,877 @@
+// Shared pure-Seed helpers for DBMesh integration tests (replaces the shell /
+// PowerShell boilerplate: temp workspace, compiler, provider lifecycle, curl,
+// assertions and cleanup).
+
+import "std.os";
+import "../../../seed-libs/fs/src/fs.sd";
+import "../../../seed-libs/process/src/process.sd";
+import "../../../seed-libs/text/src/text.sd";
+import "../../../seed-libs/crypto/src/crypto.sd";
+import "../../../seed-libs/json/src/json.sd";
+
+let TS_TMP = "";
+let TS_PID = 0;
+let TS_PID2 = 0;
+let TS_PID3 = 0;
+let TS_PID4 = 0;
+let TS_ROOT = "";
+
+pub fn ts_slash(s: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(s) {
+    let b = byte_at(s, i);
+    if b == 92 { append_u8(ref out, 47); } else { append_u8(ref out, b); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_join(a: string, b: string) -> string {
+  if len(a) == 0 { return b; }
+  if byte_at(a, len(a) - 1) == 47 { return a + b; }
+  return a + "/" + b;
+}
+
+pub fn ts_parent(path: string) -> string {
+  let v = path;
+  if len(v) > 1 && byte_at(v, len(v) - 1) == 47 { v = v[0 .. len(v) - 1]; }
+  let i = len(v) - 1;
+  while i >= 0 && byte_at(v, i) != 47 { i = i - 1; }
+  if i < 0 { return ""; }
+  if i == 0 { return "/"; }
+  return v[0 .. i];
+}
+
+pub fn ts_rm_rf(path: string) -> int {
+  if !file_exists(path) { return 0; }
+  if fs_is_dir(path) {
+    match fs_list(path) {
+      Result.Ok(names) => {
+        let i = 0;
+        while i < len(names) {
+          let name = get(ref names, i);
+          if len(name) > 0 && name != "." && name != ".." {
+            let ignored = ts_rm_rf(ts_join(path, name));
+          }
+          i = i + 1;
+        }
+      }
+      Result.Err(_) => { }
+    }
+  }
+  return remove(path);
+}
+
+pub fn ts_read_or(path: string, fallback: string) -> string {
+  match try_read_file(path) {
+    Result.Ok(text) => { return text; }
+    Result.Err(_) => { return fallback; }
+  }
+  return fallback;
+}
+
+pub fn ts_write(path: string, text: string) {
+  write_file(path, text);
+}
+
+pub fn ts_split_lines(text: string) -> List[string] {
+  let out = List[string]();
+  let start = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start .. end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if start < len(text) {
+    let end = len(text);
+    if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+    push(ref out, text[start .. end]);
+  }
+  return out;
+}
+
+pub fn ts_split_ws(line: string) -> List[string] {
+  let out = List[string]();
+  let i = 0;
+  while i < len(line) {
+    while i < len(line) && (byte_at(line, i) == 32 || byte_at(line, i) == 9 ||
+                            byte_at(line, i) == 10 || byte_at(line, i) == 13) {
+      i = i + 1;
+    }
+    let start = i;
+    while i < len(line) && byte_at(line, i) != 32 && byte_at(line, i) != 9 &&
+          byte_at(line, i) != 10 && byte_at(line, i) != 13 {
+      i = i + 1;
+    }
+    if i > start { push(ref out, line[start .. i]); }
+  }
+  return out;
+}
+
+pub fn ts_first_line(text: string) -> string {
+  let lines = ts_split_lines(text);
+  if len(lines) == 0 { return ""; }
+  return text_trim(get(ref lines, 0));
+}
+
+pub fn ts_stop_pid(pid: int) {
+  if pid > 0 {
+    let ignored = proc_kill(pid, 15);
+    let ignored_wait = proc_wait_timeout(pid, 2000);
+  }
+}
+
+pub fn ts_cleanup() {
+  if TS_PID > 0 { ts_stop_pid(TS_PID); TS_PID = 0; }
+  if TS_PID2 > 0 { ts_stop_pid(TS_PID2); TS_PID2 = 0; }
+  if TS_PID3 > 0 { ts_stop_pid(TS_PID3); TS_PID3 = 0; }
+  if TS_PID4 > 0 { ts_stop_pid(TS_PID4); TS_PID4 = 0; }
+  if len(TS_TMP) > 0 {
+    let ignored = ts_rm_rf(TS_TMP);
+    TS_TMP = "";
+  }
+}
+
+pub fn ts_fail(msg: string) {
+  print("FAIL: " + msg);
+  ts_cleanup();
+  exit(1);
+}
+
+pub fn ts_detect_root() -> string {
+  let c = ts_slash(cwd());
+  let p = c;
+  let attempts = 0;
+  while attempts < 10 {
+    if file_exists(p + "/src/main.sd") && file_exists(p + "/tests/support.sd") {
+      return p;
+    }
+    let up = ts_parent(p);
+    if len(up) == 0 || up == p { return ""; }
+    p = up;
+    attempts = attempts + 1;
+  }
+  if file_exists(c + "/seed-apps/dbmesh/src/main.sd") {
+    return c + "/seed-apps/dbmesh";
+  }
+  return "";
+}
+
+pub fn ts_detect_workspace() -> string {
+  let p = ts_slash(cwd());
+  let attempts = 0;
+  while attempts < 10 {
+    if fs_is_dir(p + "/seed-libs") && fs_is_dir(p + "/seed-apps") { return p; }
+    let up = ts_parent(p);
+    if len(up) == 0 || up == p { return ""; }
+    p = up;
+    attempts = attempts + 1;
+  }
+  return "";
+}
+
+pub fn ts_init(prefix: string) -> string {
+  TS_ROOT = ts_detect_root();
+  if len(TS_ROOT) == 0 { ts_fail("run from the DBMesh root or the Seed workspace"); }
+  match fs_temp_dir(prefix) {
+    Result.Ok(path) => { TS_TMP = ts_slash(path); }
+    Result.Err(error) => { ts_fail("cannot create temp dir: " + error); }
+  }
+  return TS_ROOT;
+}
+
+pub fn ts_path(name: string) -> string {
+  return ts_join(TS_TMP, name);
+}
+
+pub fn ts_seedc_arg(a: List[string], index: int) -> string {
+  if len(a) > index && len(get(ref a, index)) > 0 {
+    return ts_slash(get(ref a, index));
+  }
+  let given = ts_slash(env("SEEDC"));
+  if len(given) > 0 { return given; }
+  let ws = ts_detect_workspace();
+  if len(ws) > 0 { return ws + "/seed-lang/.build/seedc"; }
+  return "/root/seedlang/.build/seedc";
+}
+
+pub fn ts_run(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+pub fn ts_run_env(args: List[string], cwd: string, env_pairs: List[string],
+    ref out: string, ref err: string, ref status: int) {
+  let a = List[string]();
+  push(ref a, "/usr/bin/env");
+  let i = 0;
+  while i < len(env_pairs) { push(ref a, get(ref env_pairs, i)); i = i + 1; }
+  i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  ts_run(a, cwd, ref out, ref err, ref status);
+}
+
+pub fn ts_run_ok(args: List[string], cwd: string, label: string) -> string {
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run(args, cwd, ref out, ref err, ref status);
+  if status != 0 { ts_fail(label + " failed (status " + str(status) + "): " + out + err); }
+  return out;
+}
+
+pub fn ts_compile_dbmesh(root: string, seedc: string, out_path: string) {
+  if stat(seedc) != 0 { ts_fail("seedc not found: " + seedc); }
+  let a = List[string]();
+  push(ref a, seedc); push(ref a, "main.sd"); push(ref a, out_path);
+  let ignored = ts_run_ok(a, root + "/src", "compile dbmesh");
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, out_path);
+  let ignored_ch = ts_run_ok(ch, "", "chmod dbmesh");
+}
+
+pub fn ts_free_port(start: int) -> int {
+  let addr = buffer(4);
+  addr[0] = 127;
+  addr[3] = 1;
+  let p = start;
+  while p < start + 1000 {
+    match net_listen(addr, p) {
+      Result.Ok(listener) => { close(listener); return p; }
+      Result.Err(_) => { }
+    }
+    p = p + 1;
+  }
+  ts_fail("cannot find a free loopback port from " + str(start));
+  return 0;
+}
+
+pub fn ts_spawn(args: List[string], cwd: string, env_pairs: List[string],
+    log_path: string, ref out_pid: int) {
+  let o = proc_spawn_options_new();
+  o.cwd = cwd;
+  o.stdout = log_path;
+  o.stderr = log_path;
+  let i = 0;
+  while i < len(env_pairs) { push(ref o.env, get(ref env_pairs, i)); i = i + 1; }
+  match proc_spawn(args, ref o) {
+    Result.Ok(pid) => { out_pid = pid; }
+    Result.Err(error) => { ts_fail("spawn failed: " + error); }
+  }
+}
+
+pub fn ts_pid2(pid: int) {
+  TS_PID2 = pid;
+}
+
+pub fn ts_clear_pid2() {
+  TS_PID2 = 0;
+}
+
+pub fn ts_start_service(exe: string, command: string, conf: string,
+    log_path: string) -> int {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, command); push(ref a, conf);
+  let pid = 0;
+  ts_spawn(a, "", ts_empty_env(), log_path, ref pid);
+  TS_PID = pid;
+  let i = 0;
+  while i < 60 {
+    let text = ts_read_or(log_path, "");
+    if text_contains(text, "listening") { return pid; }
+    let state = proc_try_wait(pid);
+    if state != 0 - 2 {
+      TS_PID = 0;
+      ts_fail(command + " exited before listening:\n" + text);
+    }
+    sleep_ms(100);
+    i = i + 1;
+  }
+  ts_fail(command + " not listening:\n" + ts_read_or(log_path, ""));
+  return pid;
+}
+
+pub fn ts_start_provider(exe: string, conf: string, log_path: string) -> int {
+  return ts_start_service(exe, "serve", conf, log_path);
+}
+
+pub fn ts_stop_provider(pid: int) {
+  ts_stop_pid(pid);
+  if TS_PID == pid { TS_PID = 0; }
+}
+
+pub fn ts_empty_env() -> List[string] {
+  let e = List[string]();
+  return e;
+}
+
+pub fn ts_exe(exe: string, rest: List[string], cwd: string, label: string) -> string {
+  let a = List[string]();
+  push(ref a, exe);
+  let i = 0;
+  while i < len(rest) { push(ref a, get(ref rest, i)); i = i + 1; }
+  return ts_run_ok(a, cwd, label);
+}
+
+pub fn ts_curl(body_args: List[string], url: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sS");
+  let i = 0;
+  while i < len(body_args) { push(ref a, get(ref body_args, i)); i = i + 1; }
+  push(ref a, url);
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(a, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail("curl failed: " + o + e); }
+  return o;
+}
+
+pub fn ts_curl_code(body_args: List[string], url: string) -> string {
+  let a = List[string]();
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  let i = 0;
+  while i < len(body_args) { push(ref a, get(ref body_args, i)); i = i + 1; }
+  return text_trim(ts_curl(a, url));
+}
+
+pub fn ts_require(ok: bool, msg: string) {
+  if !ok { ts_fail(msg); }
+}
+
+pub fn ts_require_eq(actual: string, want: string, msg: string) {
+  if actual != want {
+    ts_fail(msg + ": got '" + actual + "' expected '" + want + "'");
+  }
+}
+
+pub fn ts_require_contains(text: string, needle: string, msg: string) {
+  if !text_contains(text, needle) {
+    ts_fail(msg + ": missing '" + needle + "' in:\n" + text);
+  }
+}
+
+pub fn ts_require_not_contains(text: string, needle: string, msg: string) {
+  if text_contains(text, needle) {
+    ts_fail(msg + ": unexpectedly contains '" + needle + "'");
+  }
+}
+
+pub fn ts_has_line(text: string, expected: string) -> bool {
+  let lines = ts_split_lines(text);
+  let i = 0;
+  while i < len(lines) {
+    if get(ref lines, i) == expected { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+pub fn ts_has_line_prefix(text: string, prefix: string) -> bool {
+  let lines = ts_split_lines(text);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) >= len(prefix) && line[0 .. len(prefix)] == prefix {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+pub fn ts_require_line(text: string, expected: string, msg: string) {
+  if !ts_has_line(text, expected) {
+    ts_fail(msg + ": missing line '" + expected + "' in:\n" + text);
+  }
+}
+
+pub fn ts_require_no_line_prefix(text: string, prefix: string, msg: string) {
+  if ts_has_line_prefix(text, prefix) {
+    ts_fail(msg + ": found forbidden prefix '" + prefix + "' in:\n" + text);
+  }
+}
+
+pub fn ts_hmac_sha256_hex(secret: string, message: string) -> string {
+  return text_hex_encode_string(hmac_sha256(bytes(secret), bytes(message)));
+}
+
+pub fn ts_replace_all(text: string, from: string, to: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(text) {
+    if i + len(from) <= len(text) && text[i .. i + len(from)] == from {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_curl_save(extra: List[string], url: string, out_path: string,
+    headers_path: string, ref out_code: string) {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sS");
+  push(ref a, "-o"); push(ref a, out_path);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  if len(headers_path) > 0 { push(ref a, "-D"); push(ref a, headers_path); }
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  push(ref a, url);
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(a, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail("curl failed: " + o + e); }
+  out_code = text_trim(o);
+}
+
+pub fn ts_lower(text: string) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c >= 65 && c <= 90 { c = c + 32; }
+    append_u8(ref b, c);
+    i = i + 1;
+  }
+  return str(bytes(b));
+}
+
+pub fn ts_file_ci_contains(path: string, needle: string) -> bool {
+  return text_contains(ts_lower(ts_read_or(path, "")), ts_lower(needle));
+}
+
+pub fn ts_header_value(path: string, name: string) -> string {
+  let lines = ts_split_lines(ts_read_or(path, ""));
+  let prefix = ts_lower(name) + ":";
+  let i = 0;
+  while i < len(lines) {
+    let lower = ts_lower(get(ref lines, i));
+    if len(lower) >= len(prefix) && lower[0 .. len(prefix)] == prefix {
+      let line = get(ref lines, i);
+      return text_trim(line[len(prefix) .. len(line)]);
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+pub fn ts_count_occ(text: string, needle: string) -> int {
+  let count = 0;
+  let i = 0;
+  while i + len(needle) <= len(text) {
+    if text[i .. i + len(needle)] == needle {
+      count = count + 1;
+      i = i + len(needle);
+    } else {
+      i = i + 1;
+    }
+  }
+  return count;
+}
+
+pub fn ts_json_doc(text: string) -> JsonDoc {
+  let doc = json_new();
+  let parsed = json_parse_into(ref doc, text);
+  match parsed {
+    Result.Ok(ok) => { }
+    Result.Err(error) => { ts_fail("invalid JSON: " + error + "\n" + text); }
+  }
+  return doc;
+}
+
+pub fn ts_json_line(text: string) -> string {
+  let lines = ts_split_lines(text);
+  let found = "";
+  let i = 0;
+  while i < len(lines) {
+    let line = text_trim(get(ref lines, i));
+    if len(line) > 0 && byte_at(line, 0) == 123 { found = line; }
+    i = i + 1;
+  }
+  if len(found) == 0 { ts_fail("no JSON line in: " + text); }
+  return found;
+}
+
+pub fn ts_json_quote(value: string) -> string {
+  return json_quote_string(value);
+}
+
+pub fn ts_status_int(status_text: string, key: string) -> int {
+  let doc = ts_json_doc(ts_json_line(status_text));
+  let idx = json_object_get(ref doc, 0, key);
+  if idx < 0 { ts_fail("status JSON missing " + key); }
+  return json_int(ref doc, idx);
+}
+
+pub fn ts_status_outbox_int(status_text: string, key: string) -> int {
+  let doc = ts_json_doc(ts_json_line(status_text));
+  let outbox = json_object_get(ref doc, 0, "outbox");
+  if outbox < 0 { ts_fail("status JSON missing outbox"); }
+  let idx = json_object_get(ref doc, outbox, key);
+  if idx < 0 { ts_fail("status JSON missing outbox." + key); }
+  return json_int(ref doc, idx);
+}
+
+pub fn ts_int_field(text: string, key: string) -> int {
+  let marker = key + "=";
+  let at = text_find(text, marker);
+  if at < 0 { ts_fail("missing field " + key + " in: " + text); }
+  let p = at + len(marker);
+  let b = Buf();
+  while p < len(text) {
+    let c = byte_at(text, p);
+    if c < 48 || c > 57 { break; }
+    append_u8(ref b, c);
+    p = p + 1;
+  }
+  if p == at + len(marker) { ts_fail("non-numeric field " + key + " in: " + text); }
+  return int(str(bytes(b)));
+}
+
+pub fn ts_sqlite(db_path: string, sql: string) {
+  let a = List[string]();
+  push(ref a, "sqlite3"); push(ref a, db_path); push(ref a, sql);
+  let ignored = ts_run_ok(a, "", "sqlite3");
+}
+
+pub fn ts_sha256_hex(text: string) -> string {
+  return text_hex_encode_string(sha256(bytes(text)));
+}
+
+pub fn ts_json_string(text: string, key: string) -> string {
+  let doc = ts_json_doc(ts_json_line(text));
+  let idx = json_object_get(ref doc, 0, key);
+  if idx < 0 { ts_fail("JSON missing string " + key + ": " + text); }
+  return json_string(ref doc, idx);
+}
+
+pub fn ts_json_int(text: string, key: string) -> int {
+  let doc = ts_json_doc(ts_json_line(text));
+  let idx = json_object_get(ref doc, 0, key);
+  if idx < 0 { ts_fail("JSON missing int " + key + ": " + text); }
+  return json_int(ref doc, idx);
+}
+
+pub fn ts_line_containing(text: string, needle: string) -> string {
+  let lines = ts_split_lines(text);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if text_contains(line, needle) { return line; }
+    i = i + 1;
+  }
+  ts_fail("no log line containing '" + needle + "' in:\n" + text);
+  return "";
+}
+
+pub fn ts_count_lines_containing(text: string, needle: string) -> int {
+  let lines = ts_split_lines(text);
+  let count = 0;
+  let i = 0;
+  while i < len(lines) {
+    if text_contains(get(ref lines, i), needle) { count = count + 1; }
+    i = i + 1;
+  }
+  return count;
+}
+
+pub fn ts_alerts(status_text: string) -> string {
+  let doc = ts_json_doc(ts_json_line(status_text));
+  let alerts = json_object_get(ref doc, 0, "alerts");
+  if alerts < 0 { ts_fail("status JSON missing alerts: " + status_text); }
+  let out = "";
+  let n = json_array_len(ref doc, alerts);
+  let i = 0;
+  while i < n {
+    let item = json_array_at(ref doc, alerts, i);
+    let name_idx = json_object_get(ref doc, item, "name");
+    if i > 0 { out = out + ","; }
+    out = out + json_string(ref doc, name_idx);
+    i = i + 1;
+  }
+  return out;
+}
+
+pub fn ts_is_provider(value: string) -> bool {
+  return value == "sqlite" || value == "postgres" || value == "mysql";
+}
+
+pub fn ts_provider_arg(a: List[string]) -> string {
+  if len(a) > 0 && ts_is_provider(get(ref a, 0)) { return get(ref a, 0); }
+  return "sqlite";
+}
+
+pub fn ts_seedc_provider_arg(a: List[string]) -> string {
+  if len(a) > 0 && ts_is_provider(get(ref a, 0)) {
+    return ts_seedc_arg(a, 1);
+  }
+  return ts_seedc_arg(a, 0);
+}
+
+pub fn ts_setup_source(exe: string, provider: string, src: string) -> string {
+  if provider == "sqlite" {
+    let r = List[string]();
+    push(ref r, "seed"); push(ref r, src);
+    let ignored = ts_exe(exe, r, "", "seed");
+    return "kind=sqlite\nsqlite=" + src;
+  }
+  if provider == "postgres" {
+    let sql = "DROP TABLE IF EXISTS items CASCADE; DROP TABLE IF EXISTS items_change_log CASCADE; DROP FUNCTION IF EXISTS dbmesh_items_cdc() CASCADE; CREATE TABLE items (id BIGINT PRIMARY KEY, name TEXT, price TEXT, version BIGINT, deleted INTEGER); INSERT INTO items VALUES (1, 'alpha', '10.00', 1, 0), (2, 'beta', '20.00', 2, 0);";
+    let args = List[string]();
+    push(ref args, "psql"); push(ref args, "-h"); push(ref args, "127.0.0.1");
+    push(ref args, "-U"); push(ref args, "seed"); push(ref args, "-d"); push(ref args, "seed");
+    push(ref args, "-v"); push(ref args, "ON_ERROR_STOP=1"); push(ref args, "-c"); push(ref args, sql);
+    let envp = List[string]();
+    push(ref envp, "PGPASSWORD=seed");
+    let o = "";
+    let e = "";
+    let s = 0;
+    ts_run_env(args, "", envp, ref o, ref e, ref s);
+    if s != 0 { ts_fail("postgres source setup failed: " + o + e); }
+    return "kind=postgres\nhost=127.0.0.1\ndbport=5432\nuser=seed\npassword=seed\ndatabase=seed";
+  }
+  if provider == "mysql" {
+    let start = List[string]();
+    push(ref start, "podman"); push(ref start, "start"); push(ref start, "seed-mysql");
+    let so = "";
+    let se = "";
+    let ss = 0;
+    ts_run(start, "", ref so, ref se, ref ss);
+    let sql = "DROP TRIGGER IF EXISTS items_cdc_insert; DROP TRIGGER IF EXISTS items_cdc_update; DROP TRIGGER IF EXISTS items_cdc_delete; DROP TABLE IF EXISTS items_change_log; DROP TABLE IF EXISTS items; CREATE TABLE items (id BIGINT PRIMARY KEY, name TEXT, price TEXT, version BIGINT, deleted INT); INSERT INTO items VALUES (1, 'alpha', '10.00', 1, 0), (2, 'beta', '20.00', 2, 0);";
+    let args = List[string]();
+    push(ref args, "podman"); push(ref args, "exec"); push(ref args, "seed-mysql");
+    push(ref args, "mysql"); push(ref args, "-uroot"); push(ref args, "-proot");
+    push(ref args, "seed"); push(ref args, "-e"); push(ref args, sql);
+    let o = "";
+    let e = "";
+    let s = 0;
+    ts_run(args, "", ref o, ref e, ref s);
+    if s != 0 { ts_fail("mysql source setup failed: " + o + e); }
+    return "kind=mysql\nhost=127.0.0.1\ndbport=3307\nuser=seed\npassword=seed\ndatabase=seed";
+  }
+  ts_fail("usage: provider must be sqlite|postgres|mysql");
+  return "";
+}
+
+pub fn ts_source_scalar(provider: string, src: string, sql: string) -> string {
+  if provider == "sqlite" {
+    let a = List[string]();
+    push(ref a, "sqlite3"); push(ref a, src); push(ref a, sql);
+    return text_trim(ts_run_ok(a, "", "sqlite3 scalar"));
+  }
+  if provider == "postgres" {
+    let a = List[string]();
+    push(ref a, "psql"); push(ref a, "-h"); push(ref a, "127.0.0.1");
+    push(ref a, "-U"); push(ref a, "seed"); push(ref a, "-d"); push(ref a, "seed");
+    push(ref a, "-tAc"); push(ref a, sql);
+    let envp = List[string]();
+    push(ref envp, "PGPASSWORD=seed");
+    let o = "";
+    let e = "";
+    let s = 0;
+    ts_run_env(a, "", envp, ref o, ref e, ref s);
+    if s != 0 { ts_fail("psql scalar failed: " + o + e); }
+    return text_trim(o);
+  }
+  let a = List[string]();
+  if provider == "mariadb" {
+    push(ref a, "podman"); push(ref a, "exec"); push(ref a, "seed-mariadb");
+    push(ref a, "mariadb"); push(ref a, "-uroot"); push(ref a, "-proot");
+  } else {
+    push(ref a, "podman"); push(ref a, "exec"); push(ref a, "seed-mysql");
+    push(ref a, "mysql"); push(ref a, "-uroot"); push(ref a, "-proot");
+  }
+  push(ref a, "-N"); push(ref a, "-B"); push(ref a, "seed"); push(ref a, "-e"); push(ref a, sql);
+  return text_trim(ts_run_ok(a, "", "mysql scalar"));
+}
+
+pub fn ts_mutate_source(exe: string, provider: string, src: string) {
+  if provider == "sqlite" {
+    let r = List[string]();
+    push(ref r, "mutate"); push(ref r, src);
+    let ignored = ts_exe(exe, r, "", "mutate");
+    return;
+  }
+  let sql = "UPDATE items SET name='beta-v2', price='22.00', version=3 WHERE id=2; INSERT INTO items VALUES (3, 'gamma', '30.00', 4, 0); UPDATE items SET deleted=1, version=5 WHERE id=1;";
+  if provider == "postgres" {
+    let a = List[string]();
+    push(ref a, "psql"); push(ref a, "-h"); push(ref a, "127.0.0.1");
+    push(ref a, "-U"); push(ref a, "seed"); push(ref a, "-d"); push(ref a, "seed");
+    push(ref a, "-v"); push(ref a, "ON_ERROR_STOP=1"); push(ref a, "-c"); push(ref a, sql);
+    let envp = List[string]();
+    push(ref envp, "PGPASSWORD=seed");
+    let o = "";
+    let e = "";
+    let s = 0;
+    ts_run_env(a, "", envp, ref o, ref e, ref s);
+    if s != 0 { ts_fail("postgres mutate failed: " + o + e); }
+    return;
+  }
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "exec"); push(ref a, "seed-mysql");
+  push(ref a, "mysql"); push(ref a, "-uroot"); push(ref a, "-proot");
+  push(ref a, "seed"); push(ref a, "-e"); push(ref a, sql);
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(a, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail("mysql mutate failed: " + o + e); }
+}
+
+pub fn ts_source_exec(provider: string, src: string, sql: string) {
+  if provider == "sqlite" {
+    let a = List[string]();
+    push(ref a, "sqlite3"); push(ref a, src); push(ref a, sql);
+    let ignored = ts_run_ok(a, "", "sqlite3 exec");
+    return;
+  }
+  if provider == "postgres" {
+    let a = List[string]();
+    push(ref a, "psql"); push(ref a, "-h"); push(ref a, "127.0.0.1");
+    push(ref a, "-U"); push(ref a, "seed"); push(ref a, "-d"); push(ref a, "seed");
+    push(ref a, "-v"); push(ref a, "ON_ERROR_STOP=1"); push(ref a, "-c"); push(ref a, sql);
+    let envp = List[string]();
+    push(ref envp, "PGPASSWORD=seed");
+    let o = "";
+    let e = "";
+    let s = 0;
+    ts_run_env(a, "", envp, ref o, ref e, ref s);
+    if s != 0 { ts_fail("postgres exec failed: " + o + e); }
+    return;
+  }
+  let a = List[string]();
+  if provider == "mariadb" {
+    push(ref a, "podman"); push(ref a, "exec"); push(ref a, "seed-mariadb");
+    push(ref a, "mariadb"); push(ref a, "-uroot"); push(ref a, "-proot");
+  } else {
+    push(ref a, "podman"); push(ref a, "exec"); push(ref a, "seed-mysql");
+    push(ref a, "mysql"); push(ref a, "-uroot"); push(ref a, "-proot");
+  }
+  push(ref a, "seed"); push(ref a, "-e"); push(ref a, sql);
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(a, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail("mysql exec failed: " + o + e); }
+}
+
+pub fn ts_setup_catalog_source(exe: string, provider: string, src: string) -> string {
+  let _ = exe;
+  if provider == "sqlite" {
+    ts_source_exec("sqlite", src,
+      "create table catalog (id integer primary key, sku text, name text, price text, version integer); insert into catalog values (1, 'A-1', 'alpha', '10.00', 1); insert into catalog values (2, 'B-2', 'beta', '20.00', 2);");
+    return "kind=sqlite\nsqlite=" + src;
+  }
+  if provider == "postgres" {
+    ts_source_exec("postgres", src,
+      "DROP TABLE IF EXISTS catalog CASCADE; DROP TABLE IF EXISTS catalog_change_log CASCADE; DROP TABLE IF EXISTS dbmesh_operations; DROP TABLE IF EXISTS dbmesh_inbox; DROP TABLE IF EXISTS dbmesh_grants; DROP FUNCTION IF EXISTS dbmesh_catalog_cdc() CASCADE; CREATE TABLE catalog (id BIGINT PRIMARY KEY, sku TEXT, name TEXT, price TEXT, version BIGINT); INSERT INTO catalog VALUES (1, 'A-1', 'alpha', '10.00', 1), (2, 'B-2', 'beta', '20.00', 2);");
+    return "kind=postgres\nhost=127.0.0.1\ndbport=5432\nuser=seed\npassword=seed\ndatabase=seed";
+  }
+  ts_source_exec("mysql", src,
+    "DROP TRIGGER IF EXISTS catalog_cdc_insert; DROP TRIGGER IF EXISTS catalog_cdc_update; DROP TRIGGER IF EXISTS catalog_cdc_delete; DROP TABLE IF EXISTS catalog_change_log; DROP TABLE IF EXISTS dbmesh_operations; DROP TABLE IF EXISTS dbmesh_inbox; DROP TABLE IF EXISTS dbmesh_grants; DROP TABLE IF EXISTS catalog; CREATE TABLE catalog (id BIGINT PRIMARY KEY, sku TEXT, name TEXT, price TEXT, version BIGINT); INSERT INTO catalog VALUES (1, 'A-1', 'alpha', '10.00', 1), (2, 'B-2', 'beta', '20.00', 2);");
+  return "kind=mysql\nhost=127.0.0.1\ndbport=3307\nuser=seed\npassword=seed\ndatabase=seed";
+}
+
+pub fn ts_mutate_catalog_source(provider: string, src: string) {
+  ts_source_exec(provider, src,
+    "insert into catalog values (3, 'C-3', 'gamma', '30.00', 3); update catalog set price = '22.00', version = 4 where id = 2; delete from catalog where id = 1;");
+}
+
+pub fn ts_pid3(pid: int) {
+  TS_PID3 = pid;
+}
+
+pub fn ts_pid4(pid: int) {
+  TS_PID4 = pid;
+}
+
+pub fn ts_b64url_text(text: string) -> string {
+  let encoded = text_b64_encode_string(bytes(text));
+  let out = Buf();
+  let i = 0;
+  while i < len(encoded) {
+    let c = byte_at(encoded, i);
+    if c == 43 { append_u8(ref out, 45); }
+    else if c == 47 { append_u8(ref out, 95); }
+    else if c != 61 { append_u8(ref out, c); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_hmac_sha256_b64url(secret: string, message: string) -> string {
+  let raw = hmac_sha256(bytes(secret), bytes(message));
+  let text = string_from_bytes(raw, len(raw));
+  return ts_b64url_text(text);
+}
+
+pub fn ts_b64url_raw(raw: bytes) -> string {
+  let encoded = text_b64_encode_string(raw);
+  let out = Buf();
+  let i = 0;
+  while i < len(encoded) {
+    let c = byte_at(encoded, i);
+    if c == 43 { append_u8(ref out, 45); }
+    else if c == 47 { append_u8(ref out, 95); }
+    else if c != 61 { append_u8(ref out, c); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_b64url_from_std(encoded: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(encoded) {
+    let c = byte_at(encoded, i);
+    if c == 43 { append_u8(ref out, 45); }
+    else if c == 47 { append_u8(ref out, 95); }
+    else if c != 61 && c != 10 && c != 13 { append_u8(ref out, c); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_pid1(pid: int) {
+  TS_PID = pid;
+}
+
+pub fn ts_external_keys(provider: string) -> string {
+  if provider == "postgres" {
+    return "kind=postgres\nhost=127.0.0.1\ndbport=5432\nuser=seed\npassword=seed\ndatabase=seed";
+  }
+  if provider == "mysql" {
+    return "kind=mysql\nhost=127.0.0.1\ndbport=3307\nuser=seed\npassword=seed\ndatabase=seed";
+  }
+  return "kind=mariadb\nhost=127.0.0.1\ndbport=3308\nuser=seed\npassword=seed\ndatabase=seed";
+}
+
+pub fn ts_offline_event_body(grant_json: string, event_id: string,
+    typ: string, payload: string, secret: string) -> string {
+  let canonical = str(len(event_id)) + ":" + event_id + "|" +
+    str(len(event_id)) + ":" + event_id + "|" + str(len(typ)) + ":" + typ +
+    "|" + str(len(payload)) + ":" + payload;
+  let sig = ts_hmac_sha256_hex(secret, canonical);
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"" + typ + "\",\"payload\":" +
+    ts_json_quote(payload) + ",\"signature\":\"" + sig + "\"}]}";
+}

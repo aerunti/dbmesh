@@ -1,0 +1,142 @@
+#!/usr/bin/env seed
+// Lease, retry/backoff and dead-letter for the consumer outbox against a
+// SQLite, PostgreSQL or MySQL provider (replaces outbox-lease-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn rewrite_port(path: string, port: int) {
+  let lines = ts_split_lines(ts_read_or(path, ""));
+  let out = "";
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) >= 5 && line[0 .. 5] == "port=" {
+      out = out + "port=" + str(port) + "\n";
+    } else {
+      out = out + line + "\n";
+    }
+    i = i + 1;
+  }
+  ts_write(path, out);
+}
+
+fn inbox_count(exe: string, provider: string, src: string) -> string {
+  if provider == "sqlite" {
+    let r = List[string]();
+    push(ref r, "inbox-count"); push(ref r, src);
+    return text_trim(ts_exe(exe, r, "", "inbox-count"));
+  }
+  return ts_source_scalar(provider, src, "select count(*) from dbmesh_inbox");
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-outbox-lease-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let p_conf = ts_path("provider.conf");
+  let o_conf = ts_path("outbox.conf");
+  let bad_conf = ts_path("bad.conf");
+  let p_out = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let port = ts_free_port(18870);
+  let secret = "outbox-" + provider + "-secret";
+  ts_write(p_conf, keys + "\nport=" + str(port) + "\ntoken=secret\ngrant_secret=" +
+    secret + "\nrequire_event_signature=1\n");
+  let o_text = "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret\ngrant_secret=" + secret +
+    "\nrequire_event_signature=1\noutbox_max_attempts=2\noutbox_batch_limit=10\n" +
+    "outbox_lease_ms=30000\noutbox_base_backoff_ms=100\noutbox_max_backoff_ms=1000\n";
+  ts_write(o_conf, o_text);
+  let bad_text = "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=wrong\ngrant_secret=" + secret +
+    "\nrequire_event_signature=1\noutbox_max_attempts=2\noutbox_base_backoff_ms=100\n";
+  ts_write(bad_conf, bad_text);
+  let pid = ts_start_provider(exe, p_conf, p_out);
+  let _p = pid;
+
+  let r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e1");
+  let ignored1 = ts_exe(exe, r, "", "outbox add e1");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  let flush = ts_exe(exe, r, "", "outbox flush e1");
+  ts_require_contains(flush, "outbox flush ok", "flush e1");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "outbox status e1"), "acked=1", "acked e1");
+
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e2");
+  let ignored2 = ts_exe(exe, r, "", "outbox add e2");
+  r = List[string]();
+  push(ref r, "outbox-claim"); push(ref r, sink); push(ref r, "100");
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "outbox claim e2")), "1", "claim e2");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "status inflight"), "inflight=1", "inflight e2");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush e2 empty"), "outbox empty", "empty e2");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "status inflight 2"), "inflight=1", "inflight e2 2");
+  sleep_ms(200);
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush e2 ok"), "outbox flush ok", "flush e2 second");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "status acked2"), "acked=2", "acked e2");
+
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e3");
+  let ignored3 = ts_exe(exe, r, "", "outbox add e3");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, bad_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush bad"), "outbox flush deferred", "deferred e3");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "status dead"), "dead=1", "dead e3");
+  r = List[string]();
+  push(ref r, "outbox-show"); push(ref r, sink);
+  let show3 = ts_exe(exe, r, "", "outbox show e3");
+  ts_require(ts_has_line_prefix(show3, "e3|dead|1|0|"), "outbox show e3 dead");
+
+  ts_stop_provider(pid);
+  let port2 = ts_free_port(port + 1);
+  rewrite_port(p_conf, port2);
+  rewrite_port(o_conf, port2);
+  rewrite_port(bad_conf, port2);
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "e4");
+  let ignored4 = ts_exe(exe, r, "", "outbox add e4");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush e4 deferred"), "outbox flush deferred", "deferred e4");
+  r = List[string]();
+  push(ref r, "outbox-show"); push(ref r, sink);
+  let show4 = ts_exe(exe, r, "", "outbox show e4");
+  ts_require(ts_has_line_prefix(show4, "e4|pending|1|"), "outbox show e4 pending");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush e4 empty"), "outbox empty", "empty e4");
+  sleep_ms(300);
+  let pid2 = ts_start_provider(exe, p_conf, p_out);
+  let _p2 = pid2;
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  ts_require_contains(ts_exe(exe, r, "", "flush e4 ok"), "outbox flush ok", "flush e4 final");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  let st = ts_exe(exe, r, "", "outbox status final");
+  ts_require_contains(st, "pending=0 inflight=0 acked=3 dead=1", "final outbox counts");
+  ts_require_eq(inbox_count(exe, provider, src), "3", "inbox count final");
+  ts_cleanup();
+  print("ok (" + provider + ")");
+}

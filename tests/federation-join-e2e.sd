@@ -1,0 +1,100 @@
+#!/usr/bin/env seed
+// Registry trust/ranking and federated pushdown/inner-left join/aggregation
+// (replaces federation-join-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn query(base: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + "/v1/registry/query");
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-federation-join-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let p1_db = ts_path("p1.db");
+  let p2_db = ts_path("p2.db");
+  let reg = ts_path("registry.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, p1_db);
+  let ignored1 = ts_exe(exe, r, "", "seed p1");
+  r = List[string]();
+  push(ref r, "seed"); push(ref r, p2_db);
+  let ignored2 = ts_exe(exe, r, "", "seed p2");
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, p2_db);
+  let ignored_mut = ts_exe(exe, r, "", "mutate p2");
+  let p1_port = ts_free_port(18840);
+  let p2_port = ts_free_port(p1_port + 1);
+  let reg_port = ts_free_port(p2_port + 1);
+  ts_write(ts_path("p1.conf"), "kind=sqlite\nsqlite=" + p1_db + "\nport=" + str(p1_port) + "\ntoken=secret\n");
+  ts_write(ts_path("p2.conf"), "kind=sqlite\nsqlite=" + p2_db + "\nport=" + str(p2_port) + "\ntoken=secret\n");
+  ts_write(ts_path("registry.conf"), "kind=registry\nsqlite=" + reg + "\nport=" + str(reg_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(p1_port) + "|secret|90\n" +
+    "provider=p2|127.0.0.1:" + str(p2_port) + "|secret|10\n");
+  let p1 = ts_start_provider(exe, ts_path("p1.conf"), ts_path("p1.out"));
+  ts_pid2(p1);
+  let p2 = ts_start_provider(exe, ts_path("p2.conf"), ts_path("p2.out"));
+  ts_pid3(p2);
+  let rpid = ts_start_service(exe, "registry-serve", ts_path("registry.conf"), ts_path("registry.out"));
+  let _rp = rpid;
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, ts_path("registry.conf"));
+  let crawl = ts_exe(exe, r, "", "registry crawl");
+  ts_require_contains(crawl, "registry crawl ok", "registry crawl");
+  let base = "http://127.0.0.1:" + str(reg_port);
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer regsecret");
+  let datasets = ts_curl(auth, base + "/v1/registry/datasets");
+  let p1_line = ts_line_containing(datasets, "\"provider\":\"p1\"");
+  ts_require_contains(p1_line, "\"trust\":90", "p1 trust");
+  ts_require_contains(p1_line, "\"rank\":1", "p1 rank");
+  let p2_line = ts_line_containing(datasets, "\"provider\":\"p2\"");
+  ts_require_contains(p2_line, "\"trust\":10", "p2 trust");
+  ts_require_contains(p2_line, "\"rank\":2", "p2 rank");
+  let filtered = ts_curl(auth, base + "/v1/registry/datasets?min_trust=50");
+  ts_require_contains(filtered, "\"provider\":\"p1\"", "min_trust p1");
+  ts_require_not_contains(filtered, "\"provider\":\"p2\"", "min_trust filter");
+  let providers = ts_curl(auth, base + "/v1/registry/providers?min_trust=50");
+  ts_require_contains(providers, "\"id\":\"p1\"", "providers min_trust");
+  ts_require_not_contains(providers, "\"id\":\"p2\"", "providers filter");
+  let inner = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"},{\"provider\":\"p2\",\"dataset\":\"items\",\"alias\":\"b\"}],\"join\":{\"left\":\"a\",\"right\":\"b\",\"on\":\"id\",\"type\":\"inner\"},\"columns\":[\"a.id\",\"a.name\",\"b.name\"],\"limit\":10}");
+  let _d1 = ts_json_doc(inner);
+  ts_require_contains(inner, "\"row_count\":1", "inner count");
+  ts_require_contains(inner, "[2,\"beta\",\"beta-v2\"]", "inner row");
+  ts_require_contains(inner, "\"join\":\"inner\"", "inner join");
+  ts_require_contains(inner, "\"pushdown\"", "inner pushdown");
+  ts_require_contains(inner, "\"dataset\":\"items\"", "inner dataset");
+  let left = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"},{\"provider\":\"p2\",\"dataset\":\"items\",\"alias\":\"b\"}],\"join\":{\"left\":\"a\",\"right\":\"b\",\"on\":\"id\",\"type\":\"left\"},\"columns\":[\"a.id\",\"a.name\",\"b.name\"],\"limit\":10}");
+  ts_require_contains(left, "\"row_count\":2", "left count");
+  ts_require_contains(left, "[1,\"alpha\",null]", "left row1");
+  ts_require_contains(left, "[2,\"beta\",\"beta-v2\"]", "left row2");
+  let agg = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"}],\"aggregate\":{\"count\":true},\"limit\":10}");
+  ts_require_contains(agg, "\"columns\":[\"count\"]", "agg columns");
+  ts_require_contains(agg, "\"rows\":[[2]]", "agg rows");
+  let group = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"}],\"columns\":[\"a.name\"],\"aggregate\":{\"count\":true},\"group_by\":[\"a.name\"],\"limit\":10}");
+  ts_require_contains(group, "[\"alpha\",1]", "group alpha");
+  ts_require_contains(group, "[\"beta\",1]", "group beta");
+  let sum = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"}],\"aggregate\":{\"count\":true,\"sum\":\"a.version\"},\"limit\":10}");
+  ts_require_contains(sum, "\"count\",\"sum\"", "sum columns");
+  ts_require_contains(sum, "[2,3]", "sum row");
+  let filtered_agg = query(base,
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\",\"alias\":\"a\"}],\"filters\":[{\"column\":\"a.id\",\"op\":\"eq\",\"value\":2}],\"aggregate\":{\"count\":true},\"limit\":10}");
+  ts_require_contains(filtered_agg, "\"rows\":[[1]]", "filtered agg rows");
+  ts_require_contains(filtered_agg, "\"filters\":[{\"column\":\"id\",\"op\":\"eq\",\"value\":2}]", "filtered agg filters");
+  ts_cleanup();
+  print("ok");
+}

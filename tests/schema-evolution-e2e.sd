@@ -1,0 +1,151 @@
+#!/usr/bin/env seed
+// Schema evolution: add, rename and drop metadata through provider, consumer
+// and registry (replaces schema-evolution-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn provider_conf(src: string, port: int, version: int) -> string {
+  let base = "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret\nschema_version=" + str(version) + "\n";
+  if version == 1 { return base; }
+  if version == 2 {
+    return base + "column=id|int64\ncolumn=name|text\ncolumn=price|text\ncolumn=version|int64\ncolumn=sku|text\n";
+  }
+  if version == 3 {
+    return base + "column=id|int64\ncolumn=name|text\ncolumn=cost|text\ncolumn=version|int64\ncolumn=sku|text\n";
+  }
+  return base + "column=id|int64\ncolumn=name|text\ncolumn=cost|text\ncolumn=version|int64\n";
+}
+
+fn sink_conf(sink: string, port: int) -> string {
+  return "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) + "\ntoken=secret\n";
+}
+
+fn registry_conf(reg: string, reg_port: int, provider_port: int) -> string {
+  return "kind=registry\nsqlite=" + reg + "\nport=" + str(reg_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(provider_port) + "|secret\n";
+}
+
+fn run_exe(exe: string, args: List[string], label: string) -> string {
+  return ts_exe(exe, args, "", label);
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-schema-evolution-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let reg = ts_path("registry.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let r_conf = ts_path("registry.conf");
+  let p_out = ts_path("provider.out");
+  let r_out = ts_path("registry.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let reg_auth = List[string]();
+  push(ref reg_auth, "-H"); push(ref reg_auth, "Authorization: Bearer regsecret");
+
+  let p1 = ts_free_port(18920);
+  ts_write(p_conf, provider_conf(src, p1, 1));
+  let pid = ts_start_provider(exe, p_conf, p_out);
+  ts_write(s_conf, sink_conf(sink, p1));
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  ts_require_contains(ts_exe(exe, r, "", "sync v1"), "sync ok", "sync v1");
+  r = List[string]();
+  push(ref r, "schema-show"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "schema v1"),
+    "schema_version=1 columns=id,name,price,version", "schema v1");
+  r = List[string]();
+  push(ref r, "evolve-add"); push(ref r, src);
+  let ignored_add = ts_exe(exe, r, "", "evolve-add");
+  ts_stop_provider(pid);
+
+  let p2 = ts_free_port(p1 + 1);
+  ts_write(p_conf, provider_conf(src, p2, 2));
+  let pid2 = ts_start_provider(exe, p_conf, p_out);
+  ts_write(s_conf, sink_conf(sink, p2));
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  ts_require_contains(ts_exe(exe, r, "", "sync v2"), "sync ok", "sync v2");
+  r = List[string]();
+  push(ref r, "schema-show"); push(ref r, sink);
+  let sshow = ts_exe(exe, r, "", "schema v2");
+  ts_require_contains(sshow, "schema_version=2", "schema v2 version");
+  ts_require_contains(sshow, "sku", "schema v2 sku");
+  r = List[string]();
+  push(ref r, "schema-row"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "schema row v2"), "sku-1", "schema row v2");
+  let p2base = "http://127.0.0.1:" + str(p2);
+  let schema2 = ts_curl(auth, p2base + "/v1/datasets/items/schema");
+  ts_require_contains(schema2, "\"schema_version\":2", "provider schema v2");
+  ts_require_contains(schema2, "\"name\":\"sku\"", "provider schema v2 sku");
+
+  let reg_port = ts_free_port(p2 + 1);
+  ts_write(r_conf, registry_conf(reg, reg_port, p2));
+  ts_pid2(pid2);
+  let rpid = ts_start_service(exe, "registry-serve", r_conf, r_out);
+  ts_pid3(rpid);
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, r_conf);
+  ts_require_contains(ts_exe(exe, r, "", "registry crawl v2"),
+    "registry crawl ok", "registry crawl v2");
+  let rbase = "http://127.0.0.1:" + str(reg_port);
+  let reg2 = ts_curl(reg_auth, rbase + "/v1/registry/datasets?dataset=items");
+  ts_require_contains(reg2, "\"schema_version\":2", "registry schema v2");
+  ts_require_contains(reg2, "\"name\":\"sku\"", "registry schema v2 sku");
+
+  r = List[string]();
+  push(ref r, "evolve-rename"); push(ref r, src);
+  let ignored_rename = ts_exe(exe, r, "", "evolve-rename");
+  ts_stop_provider(pid2);
+  let p3 = ts_free_port(reg_port + 1);
+  ts_write(p_conf, provider_conf(src, p3, 3));
+  let pid3 = ts_start_provider(exe, p_conf, p_out);
+  ts_write(s_conf, sink_conf(sink, p3));
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  ts_require_contains(ts_exe(exe, r, "", "sync v3"), "sync ok", "sync v3");
+  r = List[string]();
+  push(ref r, "schema-show"); push(ref r, sink);
+  let sshow3 = ts_exe(exe, r, "", "schema v3");
+  ts_require_contains(sshow3, "schema_version=3", "schema v3 version");
+  ts_require_contains(sshow3, "cost", "schema v3 cost");
+  r = List[string]();
+  push(ref r, "schema-row"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "schema row v3"), "10.00", "schema row v3");
+  ts_stop_provider(pid3);
+
+  let p4 = ts_free_port(p3 + 1);
+  ts_write(p_conf, provider_conf(src, p4, 4));
+  let pid4 = ts_start_provider(exe, p_conf, p_out);
+  ts_write(s_conf, sink_conf(sink, p4));
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  ts_require_contains(ts_exe(exe, r, "", "sync v4"), "sync ok", "sync v4");
+  r = List[string]();
+  push(ref r, "schema-show"); push(ref r, sink);
+  ts_require_contains(ts_exe(exe, r, "", "schema v4"), "schema_version=4", "schema v4 version");
+  let schema4 = ts_curl(auth, "http://127.0.0.1:" + str(p4) + "/v1/datasets/items/schema");
+  ts_require_contains(schema4, "\"schema_version\":4", "provider schema v4");
+  ts_require_not_contains(schema4, "\"name\":\"sku\"", "dropped column still published");
+
+  ts_write(r_conf, registry_conf(reg, reg_port, p4));
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, r_conf);
+  ts_require_contains(ts_exe(exe, r, "", "registry crawl v4"),
+    "registry crawl ok", "registry crawl v4");
+  let reg4 = ts_curl(reg_auth, rbase + "/v1/registry/datasets?dataset=items");
+  ts_require_contains(reg4, "\"schema_version\":4", "registry schema v4");
+  ts_require_not_contains(reg4, "\"name\":\"sku\"", "registry retained dropped column");
+  ts_cleanup();
+  print("ok");
+}

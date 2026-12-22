@@ -1,0 +1,155 @@
+#!/usr/bin/env seed
+// End-to-end provider/sync/API/offline-grant check (replaces e2e.sd and
+// e2e.sd for Linux/macOS/Windows Seed targets).
+
+import "std.os";
+import "support.sd";
+
+fn rest_after_space(s: string) -> string {
+  let trimmed = text_trim(s);
+  let at = text_find(trimmed, " ");
+  if at < 0 { return ""; }
+  return trimmed[at + 1 .. len(trimmed)];
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-e2e-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let out_log = ts_path("provider.out");
+  let err_log = ts_path("provider.err");
+  let conf = ts_path("provider.conf");
+  let port = ts_free_port(18580);
+  let port_text = str(port);
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored = ts_exe(exe, r, "", "seed");
+  let conf_text = "kind=sqlite\nsqlite=" + src + "\nport=" + port_text +
+    "\ntoken=secret\ngrant_secret=test-grant-secret\n";
+  ts_write(conf, conf_text);
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+
+  r = List[string]();
+  push(ref r, "sync"); push(ref r, port_text); push(ref r, sink); push(ref r, "secret");
+  let ignored_sync = ts_exe(exe, r, "", "sync 1");
+  r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  let dump1 = ts_exe(exe, r, "", "dump 1");
+  ts_require_line(dump1, "1|alpha|10.00|1", "initial row 1");
+  ts_require_line(dump1, "2|beta|20.00|2", "initial row 2");
+
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, src);
+  let ignored_mutate = ts_exe(exe, r, "", "mutate");
+  r = List[string]();
+  push(ref r, "sync"); push(ref r, port_text); push(ref r, sink); push(ref r, "secret");
+  let ignored_sync2 = ts_exe(exe, r, "", "sync 2");
+  r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  let dump2 = ts_exe(exe, r, "", "dump 2");
+  ts_require_line(dump2, "2|beta-v2|22.00|3", "updated row");
+  ts_require_line(dump2, "3|gamma|30.00|4", "inserted row");
+  ts_require_no_line_prefix(dump2, "1|", "deleted row remained");
+
+  r = List[string]();
+  push(ref r, "post"); push(ref r, port_text); push(ref r, "secret"); push(ref r, "abc");
+  let post = ts_exe(exe, r, "", "post");
+  ts_require_contains(post, "200 ", "authenticated POST");
+  r = List[string]();
+  push(ref r, "post"); push(ref r, port_text); push(ref r, "wrong"); push(ref r, "abc");
+  let bad = ts_exe(exe, r, "", "bad post");
+  ts_require_contains(bad, "401 ", "unauthorized POST");
+
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "local-event-1");
+  let ignored_add = ts_exe(exe, r, "", "outbox add");
+  r = List[string]();
+  push(ref r, "outbox-pending"); push(ref r, sink);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "outbox pending")), "1", "outbox pending");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, port_text); push(ref r, sink); push(ref r, "secret");
+  let ignored_flush = ts_exe(exe, r, "", "outbox flush");
+  r = List[string]();
+  push(ref r, "outbox-pending"); push(ref r, sink);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "outbox pending 2")), "0", "outbox drained");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count")), "1", "central inbox applied");
+
+  let op_body = "{\"operation_id\":\"op-1\",\"type\":\"item.create\",\"payload\":{\"id\":9,\"name\":\"omega\",\"price\":\"90.00\"}}";
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, port_text); push(ref r, "secret"); push(ref r, op_body);
+  let op = ts_exe(exe, r, "", "operate");
+  ts_require_contains(op, "200 ", "central-first operation");
+  ts_require_contains(op, "\"status\":\"confirmed\"", "central-first operation");
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, port_text); push(ref r, "secret"); push(ref r, op_body);
+  let op_dup = ts_exe(exe, r, "", "operate duplicate");
+  ts_require_contains(op_dup, "\"status\":\"duplicate\"", "idempotent operation");
+  let conflict_body = "{\"operation_id\":\"op-1\",\"type\":\"item.delete\",\"payload\":{\"id\":9}}";
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, port_text); push(ref r, "secret"); push(ref r, conflict_body);
+  let op_conflict = ts_exe(exe, r, "", "operate conflict");
+  ts_require_contains(op_conflict, "409 ", "operation payload conflict");
+
+  r = List[string]();
+  push(ref r, "sync"); push(ref r, port_text); push(ref r, sink); push(ref r, "secret");
+  let ignored_sync3 = ts_exe(exe, r, "", "sync 3");
+  r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  let dump_op = ts_exe(exe, r, "", "dump op");
+  ts_require_line(dump_op, "9|omega|90.00|6", "operation replicated");
+
+  r = List[string]();
+  push(ref r, "grant-issue"); push(ref r, port_text); push(ref r, "secret"); push(ref r, "og-1");
+  let grant = ts_exe(exe, r, "", "grant issue");
+  ts_require_contains(grant, "200 ", "offline grant issued");
+  ts_require_contains(grant, "\"signature\":\"", "offline grant issued");
+  let grant_body = rest_after_space(grant);
+  let event_id = "off-1";
+  let idem = "off-1";
+  let etype = "item.create";
+  let payload = "x";
+  let canonical = str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(etype)) + ":" + etype + "|" + str(len(payload)) + ":" + payload;
+  let off_sig = ts_hmac_sha256_hex("test-grant-secret", canonical);
+  let offline_body = "{\"offline\":true,\"grant\":" + grant_body +
+    ",\"events\":[{\"event_id\":\"off-1\",\"idempotency_key\":\"off-1\",\"type\":\"item.create\",\"payload\":\"x\",\"signature\":\"" +
+    off_sig + "\"}]}";
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, port_text); push(ref r, "secret"); push(ref r, offline_body);
+  let offline = ts_exe(exe, r, "", "outbox post offline");
+  ts_require_contains(offline, "\"status\":\"applied\"", "authorized offline batch");
+  let tampered_body = "{\"offline\":true,\"grant\":" + grant_body +
+    ",\"events\":[{\"event_id\":\"off-2\",\"idempotency_key\":\"off-2\",\"type\":\"item.create\",\"payload\":\"x\",\"signature\":\"deadbeef\"}]}";
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, port_text); push(ref r, "secret"); push(ref r, tampered_body);
+  let tampered = ts_exe(exe, r, "", "outbox post tampered");
+  ts_require_contains(tampered, "\"status\":\"rejected\"", "tampered event rejected");
+  ts_require_contains(tampered, "EVENT_SIGNATURE_INVALID", "tampered event rejected");
+  let missing_body = "{\"offline\":true,\"grant\":" + grant_body +
+    ",\"events\":[{\"event_id\":\"off-3\",\"idempotency_key\":\"off-3\",\"type\":\"item.create\",\"payload\":\"x\"}]}";
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, port_text); push(ref r, "secret"); push(ref r, missing_body);
+  let missing = ts_exe(exe, r, "", "outbox post missing signature");
+  ts_require_contains(missing, "EVENT_SIGNATURE_REQUIRED", "missing event signature rejected");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count 2")), "2", "tampered events were not stored");
+  let bad_grant = ts_replace_all(grant_body, "og-1", "og-missing");
+  let bad_body = "{\"offline\":true,\"grant\":" + bad_grant +
+    ",\"events\":[{\"event_id\":\"off-2\",\"idempotency_key\":\"off-2\",\"type\":\"item.create\",\"payload\":\"x\"}]}";
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, port_text); push(ref r, "secret"); push(ref r, bad_body);
+  let bad_offline = ts_exe(exe, r, "", "outbox post bad grant");
+  ts_require_contains(bad_offline, "403 ", "tampered grant rejected");
+  ts_require_contains(bad_offline, "GRANT_SIGNATURE_INVALID", "tampered grant rejected");
+
+  ts_cleanup();
+  print("ok");
+}

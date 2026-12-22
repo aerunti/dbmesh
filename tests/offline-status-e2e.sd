@@ -1,0 +1,119 @@
+#!/usr/bin/env seed
+// offline_pending, syncing, confirmed, rejected and expired outbox states
+// (replaces offline-status-e2e.sd and offline-status-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn check_status(exe: string, sink: string, pattern: string) {
+  let r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  let out = ts_exe(exe, r, "", "outbox-status");
+  ts_require_contains(out, pattern, "outbox status " + sink);
+}
+
+fn start_provider_cfg(exe: string, src: string, port: int, extra: string,
+    conf: string, out_log: string) -> int {
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret\n" + extra + "\n");
+  return ts_start_provider(exe, conf, out_log);
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-offline-status-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let port = ts_free_port(18690);
+  let pid = start_provider_cfg(exe, src, port, "", conf, out_log);
+  let _p = pid;
+  let s1 = ts_path("sink1.db");
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, s1); push(ref r, "e1");
+  let ignored_add = ts_exe(exe, r, "", "outbox add");
+  check_status(exe, s1, "offline_pending=1");
+  check_status(exe, s1, "syncing=0 confirmed=0 rejected=0 expired=0");
+  r = List[string]();
+  push(ref r, "outbox-claim"); push(ref r, s1); push(ref r, "200");
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "outbox claim")), "1", "outbox claim");
+  check_status(exe, s1, "syncing=1");
+  sleep_ms(400);
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(port)); push(ref r, s1); push(ref r, "secret");
+  let flush = ts_exe(exe, r, "", "outbox flush");
+  ts_require_contains(flush, "outbox flush ok", "outbox flush");
+  check_status(exe, s1, "confirmed=1");
+  check_status(exe, s1, "offline_pending=0 syncing=0");
+  check_status(exe, s1, "rejected=0 expired=0");
+  r = List[string]();
+  push(ref r, "outbox-add-ttl"); push(ref r, s1); push(ref r, "e2"); push(ref r, "600000");
+  let ignored_ttl = ts_exe(exe, r, "", "outbox add ttl");
+  check_status(exe, s1, "offline_pending=1");
+  check_status(exe, s1, "confirmed=1 rejected=0 expired=0");
+
+  ts_stop_provider(pid);
+  let s2 = ts_path("sink2.db");
+  let stop_port = ts_free_port(port + 1);
+  let ignore_extra = "";
+  let extra2 = "grant_secret=manifest-secret\nrequire_event_signature=1";
+  let pid2 = start_provider_cfg(exe, src, stop_port, extra2, conf, out_log);
+  let _p2 = pid2;
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, s2); push(ref r, "r1");
+  let ignored_add2 = ts_exe(exe, r, "", "outbox add s2");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(stop_port)); push(ref r, s2); push(ref r, "secret");
+  let ignored_flush2 = ts_exe(exe, r, "", "outbox flush s2");
+  check_status(exe, s2, "needs_review=1");
+  check_status(exe, s2, "rejected=0");
+  check_status(exe, s2, "confirmed=0");
+  check_status(exe, s2, "expired=0");
+  check_status(exe, s2, "offline_pending=0 syncing=0");
+  let s2_conf = ts_path("sink2.conf");
+  ts_write(s2_conf, "kind=sqlite\nsqlite=" + s2 + "\nport=" + str(stop_port) + "\ntoken=secret\n");
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s2_conf);
+  let st = ts_exe(exe, r, "", "status s2");
+  ts_require_contains(st, "\"needs_review\":1", "status needs_review");
+  r = List[string]();
+  push(ref r, "outbox-show"); push(ref r, s2);
+  let show = ts_exe(exe, r, "", "outbox show");
+  ts_require_contains(show, "r1|needs_review|", "outbox show");
+  r = List[string]();
+  push(ref r, "compact"); push(ref r, s2_conf);
+  let compact = ts_exe(exe, r, "", "compact s2");
+  ts_require_contains(compact, "compacted 0 acked outbox rows", "compact s2");
+  check_status(exe, s2, "needs_review=1");
+  ts_stop_provider(pid2);
+
+  let port3 = ts_free_port(stop_port + 1);
+  let pid3 = start_provider_cfg(exe, src, port3, "", conf, out_log);
+  let _p3 = pid3;
+  let s3 = ts_path("sink3.db");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  let before = text_trim(ts_exe(exe, r, "", "inbox count before"));
+  r = List[string]();
+  push(ref r, "outbox-add-ttl"); push(ref r, s3); push(ref r, "x1"); push(ref r, "1200");
+  let ignored_ttl2 = ts_exe(exe, r, "", "outbox add ttl s3");
+  check_status(exe, s3, "offline_pending=1");
+  sleep_ms(1500);
+  check_status(exe, s3, "expired=1");
+  check_status(exe, s3, "offline_pending=0 syncing=0");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(port3)); push(ref r, s3); push(ref r, "secret");
+  let empty = ts_exe(exe, r, "", "outbox flush exp");
+  ts_require_contains(empty, "outbox empty", "outbox empty");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count after")), before, "inbox unchanged");
+  ts_cleanup();
+  print("ok");
+}

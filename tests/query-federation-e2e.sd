@@ -1,0 +1,98 @@
+#!/usr/bin/env seed
+// Read-only federated query across registered providers (replaces
+// query-federation-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn query(base: string, token: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer " + token);
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl(extra, base + "/v1/registry/query");
+}
+
+fn query_code(base: string, token: string, body: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  if len(token) > 0 {
+    push(ref extra, "-H"); push(ref extra, "Authorization: Bearer " + token);
+  }
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, body);
+  return ts_curl_code(extra, base + "/v1/registry/query");
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-query-federation-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let p1_db = ts_path("p1.db");
+  let p2_db = ts_path("p2.db");
+  let reg = ts_path("registry.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, p1_db);
+  let ignored1 = ts_exe(exe, r, "", "seed p1");
+  r = List[string]();
+  push(ref r, "seed"); push(ref r, p2_db);
+  let ignored2 = ts_exe(exe, r, "", "seed p2");
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, p2_db);
+  let ignored_mut = ts_exe(exe, r, "", "mutate p2");
+  let p1_port = ts_free_port(18830);
+  let p2_port = ts_free_port(p1_port + 1);
+  let reg_port = ts_free_port(p2_port + 1);
+  ts_write(ts_path("p1.conf"), "kind=sqlite\nsqlite=" + p1_db + "\nport=" + str(p1_port) + "\ntoken=secret\n");
+  ts_write(ts_path("p2.conf"), "kind=sqlite\nsqlite=" + p2_db + "\nport=" + str(p2_port) + "\ntoken=secret\n");
+  ts_write(ts_path("registry.conf"), "kind=registry\nsqlite=" + reg + "\nport=" + str(reg_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(p1_port) + "|secret\nprovider=p2|127.0.0.1:" + str(p2_port) + "|secret\n");
+  let p1 = ts_start_provider(exe, ts_path("p1.conf"), ts_path("p1.out"));
+  ts_pid2(p1);
+  let p2 = ts_start_provider(exe, ts_path("p2.conf"), ts_path("p2.out"));
+  ts_pid3(p2);
+  let rpid = ts_start_service(exe, "registry-serve", ts_path("registry.conf"), ts_path("registry.out"));
+  let _rp = rpid;
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, ts_path("registry.conf"));
+  let crawl = ts_exe(exe, r, "", "registry crawl");
+  ts_require_contains(crawl, "registry crawl ok", "registry crawl");
+  let base = "http://127.0.0.1:" + str(reg_port);
+  let result = query(base, "regsecret",
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\"},{\"provider\":\"p2\",\"dataset\":\"items\"}],\"columns\":[\"id\",\"name\"],\"limit\":100}");
+  let _doc = ts_json_doc(result);
+  ts_require_contains(result, "\"success\":true", "success");
+  ts_require_contains(result, "\"row_count\":4", "row count");
+  ts_require_contains(result, "[1,\"alpha\"]", "row alpha");
+  ts_require_contains(result, "[2,\"beta\"]", "row beta");
+  ts_require_contains(result, "[2,\"beta-v2\"]", "row beta-v2");
+  ts_require_contains(result, "[3,\"gamma\"]", "row gamma");
+  ts_require_contains(result, "\"provider\":\"p1\"", "provider p1");
+  ts_require_contains(result, "\"provider\":\"p2\"", "provider p2");
+  let filtered = query(base, "regsecret",
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\"}],\"columns\":[\"id\",\"name\"],\"filters\":[{\"column\":\"id\",\"op\":\"eq\",\"value\":2}],\"limit\":10}");
+  ts_require_contains(filtered, "\"row_count\":1", "filtered count");
+  ts_require_contains(filtered, "[2,\"beta\"]", "filtered row");
+  let limited = query(base, "regsecret",
+    "{\"datasets\":[{\"provider\":\"p1\",\"dataset\":\"items\"},{\"provider\":\"p2\",\"dataset\":\"items\"}],\"columns\":[\"id\"],\"limit\":3}");
+  ts_require_contains(limited, "\"row_count\":3", "limited count");
+  let extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary"); push(ref extra, "{\"dataset\":\"items\",\"limit\":1}");
+  ts_require_eq(ts_curl_code(extra, "http://127.0.0.1:" + str(p1_port) + "/v1/query"), "401", "provider unauth");
+  extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"dataset\":\"items\",\"columns\":[\"missing\"],\"limit\":1}");
+  ts_require_eq(ts_curl_code(extra, "http://127.0.0.1:" + str(p1_port) + "/v1/query"), "400", "bad column");
+  ts_require_eq(query_code(base, "regsecret",
+    "{\"datasets\":[{\"provider\":\"missing\",\"dataset\":\"items\"}],\"columns\":[\"id\"],\"limit\":10}"), "502", "missing provider");
+  ts_cleanup();
+  print("ok");
+}

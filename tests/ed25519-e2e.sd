@@ -1,0 +1,156 @@
+#!/usr/bin/env seed
+// Ed25519 signatures for grants and outbox batches on the SQLite provider
+// (replaces ed25519-e2e.sd and ed25519-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn rest_after_space(s: string) -> string {
+  let trimmed = text_trim(s);
+  let at = text_find(trimmed, " ");
+  if at < 0 { return ""; }
+  return trimmed[at + 1 .. len(trimmed)];
+}
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn offline_body(grant_json: string, event_id: string, sig: string) -> string {
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"item.create\",\"payload\":\"x\",\"signature\":\"" +
+    sig + "\"}]}";
+}
+
+fn bump_valid_until(grant_json: string) -> string {
+  let key = "\"valid_until_ms\":";
+  let at = text_find(grant_json, key);
+  if at < 0 { ts_fail("grant missing valid_until_ms"); }
+  let p = at + len(key);
+  let start = p;
+  while p < len(grant_json) && byte_at(grant_json, p) >= 48 && byte_at(grant_json, p) <= 57 {
+    p = p + 1;
+  }
+  let old_value = int(grant_json[start .. p]);
+  return grant_json[0 .. start] + str(old_value + 1000) + grant_json[p .. len(grant_json)];
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-ed25519-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let src2 = ts_path("source2.db");
+  let sink = ts_path("sink.db");
+  let conf = ts_path("provider.conf");
+  let conf2 = ts_path("provider2.conf");
+  let o_conf = ts_path("outbox.conf");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let cp = List[string]();
+  push(ref cp, "cp"); push(ref cp, src); push(ref cp, src2);
+  let ignored_cp = ts_run_ok(cp, "", "copy source");
+  let seed1 = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+  let seed2 = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+  r = List[string]();
+  push(ref r, "ed25519-pub"); push(ref r, seed1);
+  let pub1 = text_trim(ts_exe(exe, r, "", "ed25519-pub 1"));
+  r = List[string]();
+  push(ref r, "ed25519-pub"); push(ref r, seed2);
+  let pub2 = text_trim(ts_exe(exe, r, "", "ed25519-pub 2"));
+  ts_require_eq(pub1, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "pub1");
+  ts_require_eq(pub2, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "pub2");
+  let port = ts_free_port(18720);
+  let port2 = ts_free_port(port + 1);
+  let base_extra = "\ngrant_ttl_seconds=3600\nsignature_scheme=ed25519\n";
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret" + base_extra + "grant_public_key=" + pub1 +
+    "\ngrant_private_key=" + seed1 + "\nrequire_event_signature=1\n");
+  ts_write(conf2, "kind=sqlite\nsqlite=" + src2 + "\nport=" + str(port2) +
+    "\ntoken=secret" + base_extra + "grant_public_key=" + pub2 +
+    "\ngrant_private_key=" + seed2 + "\nrequire_event_signature=1\n");
+  let p1 = ts_start_provider(exe, conf, ts_path("provider.out"));
+  ts_pid2(p1);
+  let p2 = ts_start_provider(exe, conf2, ts_path("provider2.out"));
+  let _p2 = p2;
+  r = List[string]();
+  push(ref r, "grant-issue"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, "og-ed");
+  let grant = ts_exe(exe, r, "", "grant issue");
+  ts_require_contains(grant, "200 ", "grant issue");
+  let grant_body = rest_after_space(grant);
+  let sig = ts_json_string(grant_body, "signature");
+  ts_require_eq(str(len(sig)), "128", "grant signature length");
+  let ev1 = canonical("ed-1", "ed-1", "item.create", "x");
+  r = List[string]();
+  push(ref r, "ed25519-sign"); push(ref r, seed1); push(ref r, ev1);
+  let sig1 = text_trim(ts_exe(exe, r, "", "ed25519-sign 1"));
+  let offline = offline_body(grant_body, "ed-1", sig1);
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, offline);
+  let resp = ts_exe(exe, r, "", "outbox post");
+  ts_require_contains(resp, "\"status\":\"applied\"", "offline applied");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count 1")), "1", "inbox count 1");
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, offline);
+  let dup = ts_exe(exe, r, "", "outbox post duplicate");
+  ts_require_contains(dup, "\"status\":\"duplicate\"", "offline duplicate");
+  let bad = offline_body(grant_body, "ed-2", "deadbeef");
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, bad);
+  let bad_resp = ts_exe(exe, r, "", "outbox post bad signature");
+  ts_require_contains(bad_resp, "EVENT_SIGNATURE_INVALID", "bad signature");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count 2")), "1", "inbox count after bad");
+  let ev3 = canonical("ed-3", "ed-3", "item.create", "x");
+  r = List[string]();
+  push(ref r, "ed25519-sign"); push(ref r, seed2); push(ref r, ev3);
+  let sig3 = text_trim(ts_exe(exe, r, "", "ed25519-sign 2"));
+  let wrong = offline_body(grant_body, "ed-3", sig3);
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, wrong);
+  let wrong_resp = ts_exe(exe, r, "", "outbox post wrong key");
+  ts_require_contains(wrong_resp, "EVENT_SIGNATURE_INVALID", "wrong key");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count 3")), "1", "inbox count after wrong key");
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port2)); push(ref r, "secret"); push(ref r, offline);
+  let other = ts_exe(exe, r, "", "outbox post provider 2");
+  ts_require_contains(other, "403 ", "other provider status");
+  ts_require_contains(other, "GRANT_SIGNATURE_INVALID", "other provider grant");
+  let bad_grant = bump_valid_until(grant_body);
+  let bad_token = offline_body(bad_grant, "ed-4", sig1);
+  r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, bad_token);
+  let bad_token_resp = ts_exe(exe, r, "", "outbox post tampered grant");
+  ts_require_contains(bad_token_resp, "403 ", "tampered grant status");
+  ts_require_contains(bad_token_resp, "GRANT_SIGNATURE_INVALID", "tampered grant");
+
+  ts_write(o_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret" + base_extra + "grant_public_key=" + pub1 +
+    "\ngrant_private_key=" + seed1 + "\nrequire_event_signature=1\n");
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "ed-local");
+  let ignored_add = ts_exe(exe, r, "", "outbox add local");
+  r = List[string]();
+  push(ref r, "outbox-flush-config"); push(ref r, o_conf);
+  let flush = ts_exe(exe, r, "", "outbox flush config");
+  ts_require_contains(flush, "outbox flush ok", "outbox flush config");
+  r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  let st = ts_exe(exe, r, "", "outbox status");
+  ts_require_contains(st, "acked=1", "outbox acked");
+  r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "inbox count final")), "2", "inbox count final");
+  ts_cleanup();
+  print("ok");
+}

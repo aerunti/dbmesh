@@ -1,0 +1,81 @@
+#!/usr/bin/env seed
+// Grant clock validation: valid_from_ms uses epoch milliseconds and expired
+// grants are rejected after provider restart (replaces grant-clock-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn rest_after_space(s: string) -> string {
+  let t = text_trim(s);
+  let at = text_find(t, " ");
+  if at < 0 { return ""; }
+  return t[at + 1 .. len(t)];
+}
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn offline_body(grant_json: string, event_id: string, typ: string,
+    payload: string) -> string {
+  let sig = ts_hmac_sha256_hex("clock-secret", canonical(event_id, event_id, typ, payload));
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"" + typ + "\",\"payload\":" +
+    ts_json_quote(payload) + ",\"signature\":\"" + sig + "\"}]}";
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-clock-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let port1 = ts_free_port(18950);
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port1) +
+    "\ntoken=secret\ngrant_secret=clock-secret\ngrant_ttl_seconds=2\nrequire_event_signature=1\n");
+  let pid = ts_start_provider(exe, conf, ts_path("provider1.out"));
+  let _p = pid;
+  r = List[string]();
+  push(ref r, "grant-issue"); push(ref r, str(port1)); push(ref r, "secret"); push(ref r, "og-exp");
+  let grant_exp = ts_exe(exe, r, "", "grant issue exp");
+  ts_require_contains(grant_exp, "200 ", "short grant issue");
+  let exp_body = rest_after_space(grant_exp);
+  ts_require(ts_json_int(exp_body, "valid_from_ms") > 1600000000000, "valid_from is epoch milliseconds");
+  ts_stop_provider(pid);
+  sleep_ms(3000);
+  let port2 = ts_free_port(port1 + 1);
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port2) +
+    "\ntoken=secret\ngrant_secret=clock-secret\ngrant_ttl_seconds=2\nrequire_event_signature=1\n");
+  let pid2 = ts_start_provider(exe, conf, ts_path("provider2.out"));
+  let _p2 = pid2;
+  let expired_body = offline_body(exp_body, "exp-1", "item.create", "x");
+  let post_exp = List[string]();
+  push(ref post_exp, "outbox-post"); push(ref post_exp, str(port2));
+  push(ref post_exp, "secret"); push(ref post_exp, expired_body);
+  let expired = ts_exe(exe, post_exp, "", "outbox post expired");
+  ts_require_contains(expired, "\"status\":\"rejected\"", "expired grant rejected");
+  ts_require_contains(expired, "GRANT_EXPIRED", "expired grant error");
+  let inbox = List[string]();
+  push(ref inbox, "inbox-count"); push(ref inbox, src);
+  ts_require_eq(text_trim(ts_exe(exe, inbox, "", "inbox count 0")), "0", "expired event not stored");
+  r = List[string]();
+  push(ref r, "grant-issue"); push(ref r, str(port2)); push(ref r, "secret"); push(ref r, "og-ok");
+  let grant_ok = ts_exe(exe, r, "", "grant issue ok");
+  let ok_body = rest_after_space(grant_ok);
+  let good_body = offline_body(ok_body, "ok-1", "item.create", "x");
+  let post_ok = List[string]();
+  push(ref post_ok, "outbox-post"); push(ref post_ok, str(port2));
+  push(ref post_ok, "secret"); push(ref post_ok, good_body);
+  let ok = ts_exe(exe, post_ok, "", "outbox post ok");
+  ts_require_contains(ok, "\"status\":\"applied\"", "valid grant accepted");
+  ts_require_eq(text_trim(ts_exe(exe, inbox, "", "inbox count 1")), "1", "valid event stored");
+  ts_cleanup();
+  print("ok");
+}

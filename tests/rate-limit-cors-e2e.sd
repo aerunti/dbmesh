@@ -1,0 +1,116 @@
+#!/usr/bin/env seed
+// Rate limiting and CORS for provider/registry endpoints (replaces
+// rate-limit-cors-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-rate-limit-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let reg = ts_path("registry.db");
+  let p_conf = ts_path("provider.conf");
+  let r_conf = ts_path("registry.conf");
+  let p_out = ts_path("provider.out");
+  let r_out = ts_path("registry.out");
+  let p_port = ts_free_port(18670);
+  let r_port = ts_free_port(p_port + 1);
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored = ts_exe(exe, r, "", "seed");
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(p_port) +
+    "\ntoken=secret\nrate_limit_per_minute=3\nrate_limit_window_ms=60000\ncors_allow_origin=*\n");
+  ts_write(r_conf, "kind=registry\nsqlite=" + reg + "\nport=" + str(r_port) +
+    "\ntoken=regsecret\nrate_limit_per_minute=2\nrate_limit_window_ms=60000\ncors_allow_origin=https://app.example\n");
+  let p_pid = ts_start_provider(exe, p_conf, p_out);
+  ts_pid2(p_pid);
+  let r_pid = ts_start_service(exe, "registry-serve", r_conf, r_out);
+  let _rp = r_pid;
+  let p_base = "http://127.0.0.1:" + str(p_port);
+  let r_base = "http://127.0.0.1:" + str(r_port);
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Origin: https://app.example");
+  let code = "";
+  let h1 = ts_path("h1");
+  let b1 = ts_path("b1");
+  ts_curl_save(extra, p_base + "/v1/health", b1, h1, ref code);
+  ts_require(ts_file_ci_contains(h1, "Access-Control-Allow-Origin: *"), "provider ACAO");
+  ts_require(ts_file_ci_contains(h1, "Vary: Origin"), "provider Vary");
+
+  extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "OPTIONS");
+  push(ref extra, "-H"); push(ref extra, "Origin: https://app.example");
+  push(ref extra, "-H"); push(ref extra, "Access-Control-Request-Method: POST");
+  let h2 = ts_path("h2");
+  ts_curl_save(extra, p_base + "/v1/datasets/items/schema", "/dev/null", h2, ref code);
+  ts_require_eq(code, "204", "provider preflight");
+  ts_require(ts_file_ci_contains(h2, "Access-Control-Allow-Methods: GET,POST,OPTIONS"), "provider preflight methods");
+  ts_require(ts_file_ci_contains(h2, "Access-Control-Allow-Headers: Authorization"), "provider preflight headers");
+  ts_require(ts_file_ci_contains(h2, "Access-Control-Max-Age: 600"), "provider preflight max-age");
+
+  let n = 1;
+  while n <= 3 {
+    extra = List[string]();
+    push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+    let hp = ts_path("ph" + str(n));
+    ts_curl_save(extra, p_base + "/v1/manifest", "/dev/null", hp, ref code);
+    ts_require_eq(code, "200", "provider rate allow " + str(n));
+    n = n + 1;
+  }
+  let rem = ts_header_value(ts_path("ph3"), "X-RateLimit-Remaining");
+  ts_require_eq(rem, "0", "provider remaining");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  let ph4 = ts_path("ph4");
+  let pb4 = ts_path("pb4");
+  ts_curl_save(extra, p_base + "/v1/manifest", pb4, ph4, ref code);
+  ts_require_eq(code, "429", "provider rate limit");
+  ts_require_contains(ts_read_or(pb4, ""), "RATE_LIMITED", "provider rate body");
+  ts_require(ts_file_ci_contains(ph4, "Retry-After:"), "provider retry after");
+  ts_require(ts_file_ci_contains(ph4, "X-RateLimit-Limit: 3"), "provider limit header");
+  ts_require(ts_file_ci_contains(ph4, "X-RateLimit-Remaining: 0"), "provider remaining header");
+
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Origin: https://app.example");
+  let rh1 = ts_path("rh1");
+  ts_curl_save(extra, r_base + "/v1/registry/health", "/dev/null", rh1, ref code);
+  ts_require(ts_file_ci_contains(rh1, "Access-Control-Allow-Origin: https://app.example"), "registry CORS allowed");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Origin: https://other.example");
+  let rh2 = ts_path("rh2");
+  ts_curl_save(extra, r_base + "/v1/registry/health", "/dev/null", rh2, ref code);
+  ts_require(!ts_file_ci_contains(rh2, "Access-Control-Allow-Origin:"), "registry echoed disallowed origin");
+  extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "OPTIONS");
+  push(ref extra, "-H"); push(ref extra, "Origin: https://app.example");
+  push(ref extra, "-H"); push(ref extra, "Access-Control-Request-Method: POST");
+  let rh3 = ts_path("rh3");
+  ts_curl_save(extra, r_base + "/v1/registry/crawl", "/dev/null", rh3, ref code);
+  ts_require_eq(code, "204", "registry preflight");
+  ts_require(ts_file_ci_contains(rh3, "Access-Control-Allow-Origin: https://app.example"), "registry preflight origin");
+
+  n = 1;
+  while n <= 2 {
+    extra = List[string]();
+    push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+    extra = List[string]();
+    push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+    ts_curl_save(extra, r_base + "/v1/registry/providers", "/dev/null", "", ref code);
+    ts_require_eq(code, "200", "registry rate allow " + str(n));
+    n = n + 1;
+  }
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  let rh4 = ts_path("rh4");
+  let rb4 = ts_path("rb4");
+  ts_curl_save(extra, r_base + "/v1/registry/providers", rb4, rh4, ref code);
+  ts_require_eq(code, "429", "registry rate limit");
+  ts_require_contains(ts_read_or(rb4, ""), "RATE_LIMITED", "registry rate body");
+  ts_require(ts_file_ci_contains(rh4, "X-RateLimit-Limit: 2"), "registry limit header");
+  ts_cleanup();
+  print("ok");
+}

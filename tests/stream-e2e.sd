@@ -1,0 +1,56 @@
+#!/usr/bin/env seed
+// Large streamed snapshot plus per-route page_max_bytes refusal (replaces
+// stream-e2e.sd and stream-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-stream-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let small_sink = ts_path("small-sink.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let sp_conf = ts_path("small-provider.conf");
+  let ss_conf = ts_path("small-sink.conf");
+  let p_out = ts_path("provider.out");
+  let sp_out = ts_path("small.out");
+  let port = ts_free_port(18642);
+  let small_port = ts_free_port(port + 1);
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed-large"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed-large");
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret\npage_max_bytes=16777216\n");
+  ts_write(s_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret\nresponse_max_bytes=33554432\n");
+  let p1 = ts_start_provider(exe, p_conf, p_out);
+  ts_pid2(p1);
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let ignored_sync = ts_exe(exe, r, "", "large sync");
+  r = List[string]();
+  push(ref r, "count"); push(ref r, sink);
+  let count = text_trim(ts_exe(exe, r, "", "large count"));
+  ts_require_eq(count, "100|12000000", "large count");
+  ts_write(sp_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(small_port) +
+    "\ntoken=secret\npage_max_bytes=1048576\n");
+  ts_write(ss_conf, "kind=sqlite\nsqlite=" + small_sink + "\nport=" +
+    str(small_port) + "\ntoken=secret\nresponse_max_bytes=33554432\n");
+  let p2 = ts_start_provider(exe, sp_conf, sp_out);
+  let _p2 = p2;
+  let fail_args = List[string]();
+  push(ref fail_args, exe); push(ref fail_args, "sync-config"); push(ref fail_args, ss_conf);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run(fail_args, "", ref out, ref err, ref status);
+  ts_require_contains(out + err, "PAGE_TOO_LARGE", "route limit refusal");
+  ts_cleanup();
+  print("ok");
+}

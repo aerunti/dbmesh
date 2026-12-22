@@ -1,0 +1,93 @@
+#!/usr/bin/env seed
+// Well-known discovery and anonymous read with rate limiting (replaces
+// public-read-e2e.sd and public-read-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn status_of(extra: List[string], url: string) -> string {
+  let code = "";
+  ts_curl_save(extra, url, "/dev/null", "", ref code);
+  return code;
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-public-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+
+  let port = ts_free_port(18750);
+  let conf_text = keys + "\nport=" + str(port) + "\ntoken=secret\naccess=public\n";
+  ts_write(conf, conf_text);
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let disc = ts_curl(ts_empty_env(), base + "/.well-known/dbmesh.json");
+  ts_require_contains(disc, "\"schema\":\"dbmesh/discovery/v1\"", "discovery schema");
+  ts_require_contains(disc, "\"access\":\"public\"", "discovery access");
+  ts_require_contains(disc, "\"required\":false", "discovery auth");
+  ts_require_contains(disc, "\"/v1/datasets/items/snapshot\"", "discovery endpoints");
+  let manifest = ts_curl(ts_empty_env(), base + "/v1/manifest");
+  ts_require_contains(manifest, "\"access\":\"public\"", "manifest access");
+  let schema = ts_curl(ts_empty_env(), base + "/v1/datasets/items/schema");
+  ts_require_contains(schema, "\"name\":\"id\"", "anonymous schema");
+  let snap = ts_curl(ts_empty_env(), base + "/v1/datasets/items/snapshot?page=1&limit=10");
+  ts_require_contains(snap, "\"row_count\":2", "anonymous snapshot");
+  let changes = ts_curl(ts_empty_env(), base + "/v1/datasets/items/changes?cursor=0&limit=10");
+  ts_require_contains(changes, "\"changes\":", "anonymous changes");
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"dataset\":\"items\",\"columns\":[\"id\",\"name\"],\"limit\":5}");
+  let query = ts_curl(extra, base + "/v1/query");
+  ts_require_contains(query, "\"row_count\":2", "anonymous query");
+  ts_require_contains(query, "[1,\"alpha\"]", "anonymous query row");
+  extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"operation_id\":\"anon\",\"type\":\"item.create\",\"payload\":{\"id\":9,\"name\":\"x\",\"price\":\"1\"}}");
+  ts_require_eq(status_of(extra, base + "/v1/operations"), "401", "anonymous write");
+  ts_require_eq(status_of(ts_empty_env(), base + "/v1/metrics"), "401", "anonymous metrics");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  ts_write(conf, keys + "\nport=" + str(port) +
+    "\ntoken=secret\naccess=public\nrate_limit_per_minute=2\nrate_limit_window_ms=60000\n");
+  pid = ts_start_provider(exe, conf, out_log);
+  let _p2 = pid;
+  base = "http://127.0.0.1:" + str(port);
+  ts_require_eq(status_of(ts_empty_env(), base + "/v1/datasets/items/schema"), "200", "rate allow 1");
+  ts_require_eq(status_of(ts_empty_env(), base + "/v1/datasets/items/snapshot?page=1&limit=10"), "200", "rate allow 2");
+  let headers = ts_path("limited.headers");
+  let body = ts_path("limited.body");
+  let code = "";
+  ts_curl_save(ts_empty_env(), base + "/v1/datasets/items/changes?cursor=0&limit=10", body, headers, ref code);
+  ts_require_eq(code, "429", "rate limited");
+  ts_require(ts_file_ci_contains(headers, "Retry-After:"), "rate retry-after");
+  ts_require_contains(ts_read_or(body, ""), "RATE_LIMITED", "rate body");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  ts_write(conf, keys + "\nport=" + str(port) +
+    "\ntoken=secret\naccess=authenticated\n");
+  pid = ts_start_provider(exe, conf, out_log);
+  let _p3 = pid;
+  base = "http://127.0.0.1:" + str(port);
+  ts_require_eq(status_of(ts_empty_env(), base + "/v1/datasets/items/snapshot?page=1&limit=10"), "401", "auth required");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  ts_require_eq(status_of(extra, base + "/v1/datasets/items/snapshot?page=1&limit=10"), "200", "auth accepted");
+  let disc2 = ts_curl(ts_empty_env(), base + "/.well-known/dbmesh.json");
+  ts_require_contains(disc2, "\"required\":true", "discovery required");
+  ts_stop_provider(pid);
+  ts_cleanup();
+  print("ok (" + provider + " public-read)");
+}

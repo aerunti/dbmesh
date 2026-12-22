@@ -1,0 +1,109 @@
+#!/usr/bin/env seed
+// Non-materialized snapshot pages: streamed SHA-256 checksum and chunked
+// transfer, plus >10 MiB streamed page and consumer acceptance (replaces
+// snapshot-stream-e2e.sd and snapshot-stream-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn checksum_ok(body: string) -> bool {
+  let marker = ",\"checksum\":\"";
+  let at = text_find(body, marker);
+  if at < 0 { return false; }
+  let unsigned = body[0 .. at] + "}";
+  let rest = body[at + len(marker) .. len(body)];
+  let quote = text_find(rest, "\"");
+  if quote < 0 { return false; }
+  let claimed = rest[0 .. quote];
+  return ts_sha256_hex(unsigned) == claimed;
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-snapstream-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let big_src = ts_path("big.db");
+  let sink = ts_path("sink.db");
+  let p_conf = ts_path("provider.conf");
+  let s_conf = ts_path("sink.conf");
+  let bp_conf = ts_path("big-provider.conf");
+  let bs_conf = ts_path("big-sink.conf");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let port = ts_free_port(18640);
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) + "\ntoken=secret\n");
+  ts_write(s_conf, "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) + "\ntoken=secret\n");
+  let p1 = ts_start_provider(exe, p_conf, ts_path("provider.out"));
+  let _p1 = p1;
+  let headers = ts_path("headers");
+  let small_json = ts_path("small.json");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let code = "";
+  let url = "http://127.0.0.1:" + str(port) + "/v1/datasets/items/snapshot?page=1&limit=10";
+  ts_curl_save(auth, url, small_json, headers, ref code);
+  ts_require_eq(code, "200", "small snapshot");
+  ts_require(ts_file_ci_contains(headers, "transfer-encoding: chunked"), "small chunked");
+  let body = ts_read_or(small_json, "");
+  ts_require(checksum_ok(body), "small checksum");
+  ts_require_eq(str(ts_json_int(body, "row_count")), "2", "small row_count");
+  ts_require_eq(str(len(ts_json_string(body, "checksum"))), "64", "small checksum length");
+  ts_require_contains(body, "\"columns\":[\"id\",\"name\",\"price\",\"version\"]", "small columns");
+  ts_require_contains(body, "[1,\"alpha\",\"10.00\",1]", "small rows");
+  ts_require_contains(body, "[2,\"beta\",\"20.00\",2]", "small rows");
+
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync = ts_exe(exe, r, "", "sync small");
+  ts_require_contains(sync, "sync ok", "sync small");
+  r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "dump small")), "1|alpha|10.00|1\n2|beta|20.00|2", "small dump");
+  r = List[string]();
+  push(ref r, "mutate"); push(ref r, src);
+  let ignored_mutate = ts_exe(exe, r, "", "mutate");
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync2 = ts_exe(exe, r, "", "sync small 2");
+  ts_require_contains(sync2, "sync ok", "sync small 2");
+  r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  let dump = ts_exe(exe, r, "", "dump small 2");
+  ts_require_line(dump, "2|beta-v2|22.00|3", "small updated row");
+  ts_require_line(dump, "3|gamma|30.00|4", "small inserted row");
+  ts_stop_provider(p1);
+
+  r = List[string]();
+  push(ref r, "seed-large"); push(ref r, big_src);
+  let ignored_large = ts_exe(exe, r, "", "seed-large");
+  let bport = ts_free_port(port + 2);
+  let big_sink = ts_path("big-sink.db");
+  ts_write(bp_conf, "kind=sqlite\nsqlite=" + big_src + "\nport=" + str(bport) +
+    "\ntoken=secret\npage_max_bytes=16777216\n");
+  ts_write(bs_conf, "kind=sqlite\nsqlite=" + big_sink + "\nport=" + str(bport) +
+    "\ntoken=secret\nresponse_max_bytes=33554432\n");
+  let p2 = ts_start_provider(exe, bp_conf, ts_path("big.out"));
+  let _p2 = p2;
+  let big_json = ts_path("big.json");
+  auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  url = "http://127.0.0.1:" + str(bport) + "/v1/datasets/items/snapshot?page=1&limit=100";
+  ts_curl_save(auth, url, big_json, "", ref code);
+  ts_require_eq(code, "200", "big snapshot");
+  let big_body = ts_read_or(big_json, "");
+  ts_require(len(big_body) > 10000000, "big body size");
+  ts_require(checksum_ok(big_body), "big checksum");
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, bs_conf);
+  let bsync = ts_exe(exe, r, "", "sync big");
+  ts_require_contains(bsync, "sync ok", "sync big");
+  r = List[string]();
+  push(ref r, "count"); push(ref r, big_sink);
+  ts_require_eq(text_trim(ts_exe(exe, r, "", "count big")), "100|12000000", "big count");
+  ts_cleanup();
+  print("ok");
+}

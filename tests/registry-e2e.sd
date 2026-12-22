@@ -1,0 +1,88 @@
+#!/usr/bin/env seed
+// Registry/index metadata-only: crawl provider manifests, register, update and
+// query datasets by name (replaces registry-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-registry-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let reg = ts_path("registry.db");
+  let p_conf = ts_path("provider.conf");
+  let r_conf = ts_path("registry.conf");
+  let p_out = ts_path("provider.out");
+  let r_out = ts_path("registry.out");
+  let p_port = ts_free_port(18660);
+  let r_port = ts_free_port(p_port + 1);
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored = ts_exe(exe, r, "", "seed");
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(p_port) +
+    "\ntoken=secret\ndataset_version=1\n");
+  let p_pid = ts_start_provider(exe, p_conf, p_out);
+  ts_pid2(p_pid);
+  ts_write(r_conf, "kind=registry\nsqlite=" + reg + "\nport=" + str(r_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(p_port) + "|secret\n");
+  let reg_pid = ts_start_service(exe, "registry-serve", r_conf, r_out);
+  let _rp = reg_pid;
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, r_conf);
+  let crawl = ts_exe(exe, r, "", "registry crawl");
+  ts_require_contains(crawl, "registry crawl ok", "registry crawl");
+  let base = "http://127.0.0.1:" + str(r_port);
+  let health = ts_curl(ts_empty_env(), base + "/v1/registry/health");
+  ts_require_contains(health, "\"status\":\"ok\"", "registry health");
+  let unauth = ts_curl_code(ts_empty_env(), base + "/v1/registry/datasets");
+  ts_require_eq(unauth, "401", "registry unauth");
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  let list = ts_curl(extra, base + "/v1/registry/datasets");
+  ts_require_contains(list, "\"provider\":\"p1\"", "registry list");
+  ts_require_contains(list, "\"dataset\":\"items\"", "registry list");
+  ts_require_contains(list, "\"version\":1", "registry list");
+  ts_require_contains(list, "\"columns\":[", "registry list");
+  ts_require_not_contains(list, "\"rows\"", "registry leaked row data");
+  let by_name = ts_curl(extra, base + "/v1/registry/datasets?dataset=items");
+  ts_require_contains(by_name, "\"version\":1", "registry by name");
+  let search = ts_curl(extra, base + "/v1/registry/datasets?q=ite");
+  ts_require_contains(search, "\"dataset\":\"items\"", "registry search");
+  let miss = ts_curl(extra, base + "/v1/registry/datasets?q=missing");
+  ts_require_contains(miss, "\"datasets\":[]", "registry miss");
+  let providers = ts_curl(extra, base + "/v1/registry/providers");
+  ts_require_contains(providers, "\"id\":\"p1\"", "registry providers");
+  ts_require_contains(providers, "\"last_error\":\"\"", "registry providers");
+
+  ts_stop_pid(p_pid);
+  ts_clear_pid2();
+  ts_pid2(reg_pid);
+  let new_port = ts_free_port(p_port + 2);
+  ts_write(p_conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(new_port) +
+    "\ntoken=secret\ndataset_version=2\n");
+  let p2_pid = ts_start_provider(exe, p_conf, p_out);
+  let _p2 = p2_pid;
+  ts_write(r_conf, "kind=registry\nsqlite=" + reg + "\nport=" + str(r_port) +
+    "\ntoken=regsecret\nprovider=p1|127.0.0.1:" + str(new_port) + "|secret\n");
+  r = List[string]();
+  push(ref r, "registry-crawl"); push(ref r, r_conf);
+  let crawl2 = ts_exe(exe, r, "", "registry crawl 2");
+  ts_require_contains(crawl2, "registry crawl ok", "registry crawl 2");
+  extra = List[string]();
+  push(ref extra, "-X"); push(ref extra, "POST");
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  let http_crawl = ts_curl(extra, base + "/v1/registry/crawl");
+  ts_require_contains(http_crawl, "\"status\":\"ok\"", "registry HTTP crawl");
+  ts_require_contains(http_crawl, "\"datasets\":1", "registry HTTP crawl");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer regsecret");
+  let updated = ts_curl(extra, base + "/v1/registry/datasets?dataset=items");
+  ts_require_contains(updated, "\"version\":2", "registry updated version");
+  let count = ts_count_occ(updated, "\"dataset\":\"items\"");
+  ts_require_eq(str(count), "1", "registry dataset count");
+  ts_cleanup();
+  print("ok");
+}

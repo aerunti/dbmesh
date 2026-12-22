@@ -1,0 +1,160 @@
+#!/usr/bin/env seed
+// Remote JWKS URL: fetch at startup, accept the matching RS256 key and reject
+// wrong keys or unavailable URLs (replaces oidc-jwks-url-e2e.sd and .ps1).
+
+import "std.os";
+import "support.sd";
+
+fn hex_nibble(c: int) -> int {
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  return 0 - 1;
+}
+
+fn hex_decode(hex: string) -> bytes {
+  let raw = buffer(len(hex) / 2);
+  let i = 0;
+  let k = 0;
+  while i + 1 < len(hex) {
+    raw[k] = hex_nibble(byte_at(hex, i)) * 16 + hex_nibble(byte_at(hex, i + 1));
+    k = k + 1;
+    i = i + 2;
+  }
+  return raw;
+}
+
+fn openssl_ok(args: List[string], label: string) {
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(args, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail(label + " failed: " + o + e); }
+}
+
+fn write_jwks(key_path: string, out_path: string) {
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "rsa"); push(ref a, "-in"); push(ref a, key_path);
+  push(ref a, "-modulus"); push(ref a, "-noout");
+  let out = ts_run_ok(a, "", "openssl modulus");
+  let eq = text_find(out, "=");
+  let hex = text_trim(out[eq + 1 .. len(out)]);
+  let n = ts_b64url_raw(hex_decode(hex));
+  ts_write(out_path, "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"alg\":\"RS256\",\"n\":\"" +
+    n + "\",\"e\":\"AQAB\"}]}");
+}
+
+fn make_jwt_rs(key_path: string, iss: string, aud: string, exp: int, iat: int) -> string {
+  let header = ts_b64url_text("{\"alg\":\"RS256\",\"typ\":\"JWT\"}");
+  let payload = ts_b64url_text("{\"iss\":\"" + iss + "\",\"aud\":\"" + aud +
+    "\",\"sub\":\"device-1\",\"exp\":" + str(exp) + ",\"iat\":" + str(iat) + "}");
+  let signing = header + "." + payload;
+  let in_path = key_path + ".signing.txt";
+  let sig_path = key_path + ".signature.bin";
+  ts_write(in_path, signing);
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "dgst"); push(ref a, "-sha256");
+  push(ref a, "-sign"); push(ref a, key_path);
+  push(ref a, "-out"); push(ref a, sig_path); push(ref a, in_path);
+  openssl_ok(a, "openssl dgst sign");
+  let b = List[string]();
+  push(ref b, "openssl"); push(ref b, "base64"); push(ref b, "-A");
+  push(ref b, "-in"); push(ref b, sig_path);
+  let b64 = text_trim(ts_run_ok(b, "", "openssl base64"));
+  return signing + "." + ts_b64url_from_std(b64);
+}
+
+fn snapshot_status(port: int, header: string) -> string {
+  let extra = List[string]();
+  if len(header) > 0 { push(ref extra, "-H"); push(ref extra, header); }
+  return ts_curl_code(extra,
+    "http://127.0.0.1:" + str(port) + "/v1/datasets/items/snapshot?page=1&limit=10");
+}
+
+fn start_provider(exe: string, keys: string, port: int, extra: string,
+    conf: string, log_path: string) -> int {
+  ts_write(conf, keys + "\nport=" + str(port) + "\ntoken=secret\n" +
+    "oidc_issuer=https://issuer.test\noidc_audience=dbmesh\n" + extra + "\n");
+  return ts_start_provider(exe, conf, log_path);
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-oidc-jwks-url-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let key1 = ts_path("key1.pem");
+  let key2 = ts_path("key2.pem");
+  let a1 = List[string]();
+  push(ref a1, "openssl"); push(ref a1, "genrsa"); push(ref a1, "-out"); push(ref a1, key1); push(ref a1, "2048");
+  openssl_ok(a1, "openssl genrsa key1");
+  let a2 = List[string]();
+  push(ref a2, "openssl"); push(ref a2, "genrsa"); push(ref a2, "-out"); push(ref a2, key2); push(ref a2, "2048");
+  openssl_ok(a2, "openssl genrsa key2");
+  write_jwks(key1, ts_path("jwks.json"));
+  let now = clock_epoch_ms() / 1000;
+  let token1 = make_jwt_rs(key1, "https://issuer.test", "dbmesh", now + 600, 1700000000);
+  let token2 = make_jwt_rs(key2, "https://issuer.test", "dbmesh", now + 600, 1700000000);
+
+  let jwks_server = ts_path("jwks_server");
+  let build = List[string]();
+  push(ref build, seedc); push(ref build, root + "/tests/jwks_server.sd"); push(ref build, jwks_server);
+  let ignored_build = ts_run_ok(build, "", "compile jwks_server");
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, jwks_server);
+  let ignored_ch = ts_run_ok(ch, "", "chmod jwks_server");
+  let jport = ts_free_port(18940);
+  let launch = List[string]();
+  push(ref launch, jwks_server); push(ref launch, ts_path("jwks.json")); push(ref launch, str(jport));
+  let jpid = 0;
+  ts_spawn(launch, "", ts_empty_env(), ts_path("http-server.out"), ref jpid);
+  ts_pid2(jpid);
+  let ready = false;
+  let i = 0;
+  while i < 50 {
+    if ts_curl_code(ts_empty_env(), "http://127.0.0.1:" + str(jport) + "/jwks.json") == "200" {
+      ready = true; i = 50;
+    } else { sleep_ms(100); i = i + 1; }
+  }
+  if !ready { ts_fail("jwks server did not start"); }
+
+  let port = ts_free_port(jport + 1);
+  let log = ts_path("provider.log");
+  let pid = start_provider(exe, keys, port,
+    "oidc_jwks_url=http://127.0.0.1:" + str(jport) + "/jwks.json", conf, log);
+  let _p = pid;
+  ts_require_contains(ts_read_or(log, ""), "fetched JWKS", "provider fetched JWKS");
+  ts_require_eq(snapshot_status(port, ""), "401", "anonymous");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + token1), "200", "valid remote key");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + token2), "401", "wrong remote key");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer secret"), "200", "api key");
+  ts_stop_provider(pid);
+
+  let dead = ts_free_port(port + 1);
+  port = ts_free_port(dead + 1);
+  let dead_log = ts_path("provider-dead.log");
+  pid = start_provider(exe, keys, port,
+    "oidc_jwks_url=http://127.0.0.1:" + str(dead) + "/jwks.json", conf, dead_log);
+  let _p2 = pid;
+  ts_require_contains(ts_read_or(dead_log, ""), "JWKS fetch failed", "dead URL fetch failure");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + token1), "401", "dead URL token");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer secret"), "200", "dead URL api key");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  let missing_log = ts_path("provider-404.log");
+  pid = start_provider(exe, keys, port,
+    "oidc_jwks_url=http://127.0.0.1:" + str(jport) + "/missing.json", conf, missing_log);
+  let _p3 = pid;
+  ts_require_contains(ts_read_or(missing_log, ""), "JWKS fetch failed", "404 URL fetch failure");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + token1), "401", "404 URL token");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer secret"), "200", "404 URL api key");
+  ts_stop_provider(pid);
+  ts_cleanup();
+  print("ok (" + provider + " jwks-url)");
+}

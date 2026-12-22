@@ -1,0 +1,129 @@
+#!/usr/bin/env seed
+// Central-first writes and offline grants for configured generic dataset
+// catalog (replaces generic-write-e2e.sd and generic-write-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn canonical(event_id: string, idem: string, typ: string, payload: string) -> string {
+  return str(len(event_id)) + ":" + event_id + "|" + str(len(idem)) + ":" +
+    idem + "|" + str(len(typ)) + ":" + typ + "|" + str(len(payload)) + ":" + payload;
+}
+
+fn offline_body(grant_json: string, event_id: string, typ: string,
+    payload: string, sig: string) -> string {
+  return "{\"offline\":true,\"grant\":" + grant_json +
+    ",\"events\":[{\"event_id\":\"" + event_id + "\",\"idempotency_key\":\"" +
+    event_id + "\",\"type\":\"" + typ + "\",\"payload\":" +
+    ts_json_quote(payload) + ",\"signature\":\"" + sig + "\"}]}";
+}
+
+fn post_offline(exe: string, port: int, grant_json: string, event_id: string,
+    typ: string, payload: string) -> string {
+  let sig = ts_hmac_sha256_hex("grantsig", canonical(event_id, event_id, typ, payload));
+  let body = offline_body(grant_json, event_id, typ, payload, sig);
+  let r = List[string]();
+  push(ref r, "outbox-post"); push(ref r, str(port)); push(ref r, "secret"); push(ref r, body);
+  return ts_exe(exe, r, "", "outbox-post");
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-generic-write-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_catalog_source(exe, provider, src);
+  let port = ts_free_port(18800);
+  ts_write(conf, keys + "\nport=" + str(port) + "\ntoken=secret\n" +
+    "dataset=catalog\ntable=catalog\nrole=production\nwrite_mode=central-first\n" +
+    "grant_secret=grantsig\ngrant_ttl_seconds=3600\n" +
+    "column=id|int64\ncolumn=sku|text\ncolumn=name|text\ncolumn=price|text\ncolumn=version|int64\n");
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  let base = "http://127.0.0.1:" + str(port);
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let manifest = ts_curl(auth, base + "/v1/manifest");
+  ts_require_contains(manifest, "\"write_mode\":\"central-first\"", "manifest write mode");
+  ts_require_contains(manifest, "\"type\":\"catalog.create\"", "manifest create");
+  ts_require_contains(manifest, "\"requires_grant\":true", "manifest grant");
+
+  let r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, "{\"operation_id\":\"c-create\",\"type\":\"catalog.create\",\"payload\":{\"id\":3,\"sku\":\"C-3\",\"name\":\"gamma\",\"price\":\"30.00\"}}");
+  let resp = ts_exe(exe, r, "", "operate create");
+  ts_require_contains(resp, "\"status\":\"confirmed\"", "create confirmed");
+  ts_require_contains(resp, "\"version\":3", "create version");
+  ts_require_eq(ts_source_scalar(provider, src, "select name from catalog where id = 3"), "gamma", "created name");
+  ts_require_eq(ts_source_scalar(provider, src, "select version from catalog where id = 3"), "3", "created version");
+  let op_create = List[string]();
+  push(ref op_create, "operate"); push(ref op_create, str(port)); push(ref op_create, "secret");
+  push(ref op_create, "{\"operation_id\":\"c-create\",\"type\":\"catalog.create\",\"payload\":{\"id\":3,\"sku\":\"C-3\",\"name\":\"gamma\",\"price\":\"30.00\"}}");
+  let dup = ts_exe(exe, op_create, "", "operate duplicate");
+  ts_require_contains(dup, "\"status\":\"duplicate\"", "duplicate");
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, "{\"operation_id\":\"c-create\",\"type\":\"catalog.update\",\"payload\":{\"id\":3,\"sku\":\"C-3\",\"name\":\"other\",\"price\":\"30.00\"}}");
+  let conflict = ts_exe(exe, r, "", "operate conflict");
+  ts_require_contains(conflict, "409 ", "operation conflict status");
+  ts_require_contains(conflict, "OPERATION_CONFLICT", "operation conflict");
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, "{\"operation_id\":\"c-update\",\"type\":\"catalog.update\",\"payload\":{\"id\":2,\"sku\":\"B-2\",\"name\":\"beta\",\"price\":\"22.00\",\"expected_version\":2}}");
+  let upd = ts_exe(exe, r, "", "operate update");
+  ts_require_contains(upd, "\"status\":\"confirmed\"", "update confirmed");
+  ts_require_contains(upd, "\"version\":4", "update version");
+  ts_require_eq(ts_source_scalar(provider, src, "select price from catalog where id = 2"), "22.00", "updated price");
+  ts_require_eq(ts_source_scalar(provider, src, "select version from catalog where id = 2"), "4", "updated version");
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, "{\"operation_id\":\"c-stale\",\"type\":\"catalog.update\",\"payload\":{\"id\":2,\"sku\":\"B-2\",\"name\":\"beta\",\"price\":\"99.00\",\"expected_version\":99}}");
+  let stale = ts_exe(exe, r, "", "operate stale");
+  ts_require_contains(stale, "409 ", "stale status");
+  ts_require_contains(stale, "CONFLICT", "stale conflict");
+  r = List[string]();
+  push(ref r, "operate"); push(ref r, str(port)); push(ref r, "secret");
+  push(ref r, "{\"operation_id\":\"c-delete\",\"type\":\"catalog.delete\",\"payload\":{\"id\":1}}");
+  let del = ts_exe(exe, r, "", "operate delete");
+  ts_require_contains(del, "\"status\":\"confirmed\"", "delete confirmed");
+  ts_require_eq(ts_source_scalar(provider, src, "select count(*) from catalog where id = 1"), "0", "deleted row");
+  let changes = ts_curl(auth, base + "/v1/datasets/catalog/changes?cursor=0&limit=100");
+  ts_require_contains(changes, "[3,\"C-3\",\"gamma\",\"30.00\",3]", "change insert");
+  ts_require_contains(changes, "[2,\"B-2\",\"beta\",\"22.00\",4]", "change update");
+  ts_require_contains(changes, "\"op\":\"delete\",\"key\":[1]", "change delete");
+
+  let extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"grant_id\":\"g-cat\",\"device_id\":\"pdv\",\"allowed_operations\":[\"catalog.create\"],\"max_events\":5}");
+  let grant = ts_curl(extra, base + "/v1/offline-grants");
+  ts_require_contains(grant, "\"grant_id\":\"g-cat\"", "grant id");
+  ts_require_contains(grant, "\"allowed_operations\":[\"catalog.create\"]", "grant allowed operations");
+  let payload = "{\"id\":99,\"sku\":\"X-9\",\"name\":\"x\",\"price\":\"1.00\"}";
+  let applied = post_offline(exe, port, grant, "e-cat-1", "catalog.create", payload);
+  ts_require_contains(applied, "\"status\":\"applied\"", "offline applied");
+  ts_require_eq(ts_source_scalar(provider, src, "select count(*) from dbmesh_inbox"), "1", "inbox count");
+  let dup2 = post_offline(exe, port, grant, "e-cat-1", "catalog.create", payload);
+  ts_require_contains(dup2, "\"status\":\"duplicate\"", "offline duplicate");
+  let bad_type = post_offline(exe, port, grant, "e-cat-2", "catalog.update", payload);
+  ts_require_contains(bad_type, "OFFLINE_NOT_AUTHORIZED", "bad offline type");
+  ts_require_eq(ts_source_scalar(provider, src, "select count(*) from dbmesh_inbox"), "1", "inbox after bad type");
+  extra = List[string]();
+  push(ref extra, "-H"); push(ref extra, "Authorization: Bearer secret");
+  push(ref extra, "-H"); push(ref extra, "Content-Type: application/json");
+  push(ref extra, "--data-binary");
+  push(ref extra, "{\"grant_id\":\"g-one\",\"device_id\":\"pdv\",\"allowed_operations\":[\"catalog.create\"],\"max_events\":1}");
+  let grant1 = ts_curl(extra, base + "/v1/offline-grants");
+  let one = post_offline(exe, port, grant1, "o-one", "catalog.create", payload);
+  ts_require_contains(one, "\"status\":\"applied\"", "one-event grant first");
+  let two = post_offline(exe, port, grant1, "o-two", "catalog.create", payload);
+  ts_require_contains(two, "OFFLINE_LIMIT_EXCEEDED", "one-event grant second");
+  ts_cleanup();
+  print("ok (" + provider + " generic-write)");
+}

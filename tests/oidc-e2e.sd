@@ -1,0 +1,185 @@
+#!/usr/bin/env seed
+// API key or OIDC JWT (HS256, RS256 PEM and RS256 JWKS) (replaces
+// oidc-e2e.sd and oidc-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn hex_nibble(c: int) -> int {
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  return 0 - 1;
+}
+
+fn hex_decode(hex: string) -> bytes {
+  let raw = buffer(len(hex) / 2);
+  let i = 0;
+  let k = 0;
+  while i + 1 < len(hex) {
+    let hi = hex_nibble(byte_at(hex, i));
+    let lo = hex_nibble(byte_at(hex, i + 1));
+    raw[k] = hi * 16 + lo;
+    k = k + 1;
+    i = i + 2;
+  }
+  return raw;
+}
+
+fn openssl_ok(args: List[string], label: string) {
+  let o = "";
+  let e = "";
+  let s = 0;
+  ts_run(args, "", ref o, ref e, ref s);
+  if s != 0 { ts_fail(label + " failed: " + o + e); }
+}
+
+fn modulus_b64(key_path: string) -> string {
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "rsa"); push(ref a, "-in"); push(ref a, key_path);
+  push(ref a, "-modulus"); push(ref a, "-noout");
+  let out = ts_run_ok(a, "", "openssl modulus");
+  let eq = text_find(out, "=");
+  if eq < 0 { ts_fail("openssl modulus output invalid"); }
+  let hex = text_trim(out[eq + 1 .. len(out)]);
+  return ts_b64url_raw(hex_decode(hex));
+}
+
+fn write_jwks(key_path: string, out_path: string) {
+  let n = modulus_b64(key_path);
+  ts_write(out_path, "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"alg\":\"RS256\",\"n\":\"" +
+    n + "\",\"e\":\"AQAB\"}]}");
+}
+
+fn jwt_payload(iss: string, aud_json: string, exp: int, iat: int) -> string {
+  return "{\"iss\":\"" + iss + "\",\"aud\":" + aud_json +
+    ",\"sub\":\"device-1\",\"exp\":" + str(exp) + ",\"iat\":" + str(iat) + "}";
+}
+
+fn make_jwt_hs(iss: string, aud_json: string, exp: int, iat: int) -> string {
+  let header = ts_b64url_text("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
+  let payload = ts_b64url_text(jwt_payload(iss, aud_json, exp, iat));
+  let signing = header + "." + payload;
+  return signing + "." + ts_hmac_sha256_b64url("oidc-secret", signing);
+}
+
+fn make_jwt_rs(key_path: string, iss: string, aud_json: string, exp: int,
+    iat: int) -> string {
+  let header = ts_b64url_text("{\"alg\":\"RS256\",\"typ\":\"JWT\"}");
+  let payload = ts_b64url_text(jwt_payload(iss, aud_json, exp, iat));
+  let signing = header + "." + payload;
+  let in_path = key_path + ".signing.txt";
+  let sig_path = key_path + ".signature.bin";
+  ts_write(in_path, signing);
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "dgst"); push(ref a, "-sha256");
+  push(ref a, "-sign"); push(ref a, key_path);
+  push(ref a, "-out"); push(ref a, sig_path); push(ref a, in_path);
+  openssl_ok(a, "openssl dgst sign");
+  let b = List[string]();
+  push(ref b, "openssl"); push(ref b, "base64"); push(ref b, "-A");
+  push(ref b, "-in"); push(ref b, sig_path);
+  let b64 = text_trim(ts_run_ok(b, "", "openssl base64"));
+  return signing + "." + ts_b64url_from_std(b64);
+}
+
+fn snapshot_status(port: int, header: string) -> string {
+  let extra = List[string]();
+  if len(header) > 0 {
+    push(ref extra, "-H"); push(ref extra, header);
+  }
+  return ts_curl_code(extra,
+    "http://127.0.0.1:" + str(port) + "/v1/datasets/items/snapshot?page=1&limit=10");
+}
+
+fn start_oidc_provider(exe: string, keys: string, port: int, extra: string,
+    conf: string, out_log: string) -> int {
+  ts_write(conf, keys + "\nport=" + str(port) + "\ntoken=secret\n" + extra + "\n");
+  return ts_start_provider(exe, conf, out_log);
+}
+
+fn main() {
+  let a = args();
+  let provider = ts_provider_arg(a);
+  let seedc = ts_seedc_provider_arg(a);
+  let root = ts_init("dbmesh-oidc-");
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let keys = ts_setup_source(exe, provider, src);
+  let key1 = ts_path("key1.pem");
+  let key2 = ts_path("key2.pem");
+  let pub1 = ts_path("pub1.pem");
+  let a1 = List[string]();
+  push(ref a1, "openssl"); push(ref a1, "genrsa"); push(ref a1, "-out"); push(ref a1, key1); push(ref a1, "2048");
+  openssl_ok(a1, "openssl genrsa key1");
+  let a2 = List[string]();
+  push(ref a2, "openssl"); push(ref a2, "genrsa"); push(ref a2, "-out"); push(ref a2, key2); push(ref a2, "2048");
+  openssl_ok(a2, "openssl genrsa key2");
+  let a3 = List[string]();
+  push(ref a3, "openssl"); push(ref a3, "rsa"); push(ref a3, "-in"); push(ref a3, key1);
+  push(ref a3, "-pubout"); push(ref a3, "-out"); push(ref a3, pub1);
+  openssl_ok(a3, "openssl rsa pubout");
+  write_jwks(key1, ts_path("jwks.json"));
+  write_jwks(key2, ts_path("jwks2.json"));
+  let now = clock_epoch_ms() / 1000;
+  let good_hs = make_jwt_hs("https://issuer.test", "\"dbmesh\"", now + 600, now);
+  let array_hs = make_jwt_hs("https://issuer.test", "[\"other\",\"dbmesh\"]", now + 600, now);
+  let expired_hs = make_jwt_hs("https://issuer.test", "\"dbmesh\"", now - 120, now);
+  let wrong_iss_hs = make_jwt_hs("https://evil.test", "\"dbmesh\"", now + 600, now);
+  let wrong_aud_hs = make_jwt_hs("https://issuer.test", "\"other\"", now + 600, now);
+
+  let port = ts_free_port(18930);
+  let hs_extra = "oidc_issuer=https://issuer.test\noidc_audience=dbmesh\noidc_hmac_secret=oidc-secret";
+  let pid = start_oidc_provider(exe, keys, port, hs_extra, conf, out_log);
+  let _p = pid;
+  ts_require_eq(snapshot_status(port, ""), "401", "anonymous snapshot");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer secret"), "200", "api key snapshot");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_hs), "200", "HS good");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + array_hs), "200", "HS array aud");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + expired_hs), "401", "HS expired");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + wrong_iss_hs), "401", "HS wrong issuer");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + wrong_aud_hs), "401", "HS wrong audience");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_hs + "A"), "401", "HS tampered");
+  let op_body = "{\"operation_id\":\"oidc-op-" + provider + "-" + str(now) +
+    "\",\"type\":\"item.create\",\"payload\":{\"id\":7,\"name\":\"oidc\",\"price\":\"70.00\"}}";
+  let opextra = List[string]();
+  push(ref opextra, "-H"); push(ref opextra, "Authorization: Bearer " + good_hs);
+  push(ref opextra, "-H"); push(ref opextra, "Content-Type: application/json");
+  push(ref opextra, "--data-binary"); push(ref opextra, op_body);
+  let op = ts_curl(opextra, "http://127.0.0.1:" + str(port) + "/v1/operations");
+  ts_require_contains(op, "\"status\":\"confirmed\"", "OIDC operation");
+  ts_stop_provider(pid);
+
+  let good_rs = make_jwt_rs(key1, "https://issuer.test", "\"dbmesh\"", now + 600, now);
+  let wrong_rs = make_jwt_rs(key2, "https://issuer.test", "\"dbmesh\"", now + 600, now);
+  port = ts_free_port(port + 1);
+  let rs_extra = "oidc_issuer=https://issuer.test\noidc_audience=dbmesh\noidc_public_key_file=" + pub1;
+  pid = start_oidc_provider(exe, keys, port, rs_extra, conf, out_log);
+  let _p2 = pid;
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_rs), "200", "RS PEM good");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + wrong_rs), "401", "RS PEM wrong key");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_hs), "401", "HS rejected by RS provider");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  let jwks_extra = "oidc_issuer=https://issuer.test\noidc_audience=dbmesh\noidc_jwks_file=" + ts_path("jwks.json");
+  pid = start_oidc_provider(exe, keys, port, jwks_extra, conf, out_log);
+  let _p3 = pid;
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_rs), "200", "RS JWKS good");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + wrong_rs), "401", "RS JWKS wrong key");
+  ts_require_eq(snapshot_status(port, ""), "401", "RS JWKS anonymous");
+  ts_stop_provider(pid);
+
+  port = ts_free_port(port + 1);
+  pid = start_oidc_provider(exe, keys, port, "", conf, out_log);
+  let _p4 = pid;
+  ts_require_eq(snapshot_status(port, ""), "401", "API key only anonymous");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer secret"), "200", "API key only key");
+  ts_require_eq(snapshot_status(port, "Authorization: Bearer " + good_hs), "401", "API key only JWT");
+  ts_stop_provider(pid);
+  ts_cleanup();
+  print("ok (" + provider + " oidc)");
+}

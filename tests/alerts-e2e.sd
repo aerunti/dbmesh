@@ -1,0 +1,110 @@
+#!/usr/bin/env seed
+// Configurable alerts for outbox, lag and feed expiry (replaces alerts-e2e.sd
+// and alerts-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn provider_conf_text(src: string, port: int, extra: string) -> string {
+  return "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) +
+    "\ntoken=secret\nalert_outbox_pending=1\nalert_outbox_dead=1\n" +
+    "alert_outbox_needs_review=1\n" + extra + "\n";
+}
+
+fn sink_conf_text(sink: string, port: int) -> string {
+  return "kind=sqlite\nsqlite=" + sink + "\nport=" + str(port) +
+    "\ntoken=secret\nalert_outbox_pending=1\nalert_outbox_dead=1\n" +
+    "alert_outbox_needs_review=1\nalert_lag=1\nalert_feed_expiry_seconds=1\n";
+}
+
+fn alerts_of(exe: string, s_conf: string) -> string {
+  let r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  return ts_alerts(ts_exe(exe, r, "", "status"));
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-alerts-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let src = ts_path("source.db");
+  let sink = ts_path("sink.db");
+  let s_conf = ts_path("sink.conf");
+  let conf = ts_path("provider.conf");
+  let out_log = ts_path("provider.out");
+  ts_compile_dbmesh(root, seedc, exe);
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let auth = List[string]();
+  push(ref auth, "-H"); push(ref auth, "Authorization: Bearer secret");
+  let port = ts_free_port(18730);
+  ts_write(conf, provider_conf_text(src, port, ""));
+  let pid = ts_start_provider(exe, conf, out_log);
+  let _p = pid;
+  ts_write(s_conf, sink_conf_text(sink, port));
+
+  r = List[string]();
+  push(ref r, "status"); push(ref r, s_conf);
+  let status = ts_exe(exe, r, "", "status pre");
+  ts_require_contains(status, "\"kind\":\"alert\"", "status alert line");
+  ts_require_contains(status, "\"alert\":\"feed_expiry\"", "status alert line");
+  let alerts = ts_alerts(status);
+  ts_require_contains(alerts, "feed_expiry", "alerts before sync");
+  ts_require_contains(alerts, "lag", "alerts before sync");
+
+  r = List[string]();
+  push(ref r, "sync-config"); push(ref r, s_conf);
+  let sync = ts_exe(exe, r, "", "sync");
+  ts_require_contains(sync, "sync ok", "sync");
+  ts_require_eq(alerts_of(exe, s_conf), "", "alerts after sync");
+
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "a1");
+  let ignored_a1 = ts_exe(exe, r, "", "outbox add a1");
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "a2");
+  let ignored_a2 = ts_exe(exe, r, "", "outbox add a2");
+  ts_require_contains(alerts_of(exe, s_conf), "outbox_pending", "pending alert");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(port)); push(ref r, sink); push(ref r, "secret");
+  let ignored_flush = ts_exe(exe, r, "", "outbox flush");
+  ts_require(!text_contains(alerts_of(exe, s_conf), "outbox_pending"), "pending alert did not clear");
+
+  r = List[string]();
+  push(ref r, "outbox-add-ttl"); push(ref r, sink); push(ref r, "d1"); push(ref r, "1200");
+  let ignored_ttl = ts_exe(exe, r, "", "outbox add ttl");
+  sleep_ms(1600);
+  ts_require_contains(alerts_of(exe, s_conf), "outbox_dead", "dead alert");
+  ts_sqlite(sink, "delete from dbmesh_outbox where status = 'dead'");
+  ts_require(!text_contains(alerts_of(exe, s_conf), "outbox_dead"), "dead alert did not clear");
+
+  ts_sqlite(src, "create table if not exists dbmesh_outbox (event_id text primary key, status text); insert into dbmesh_outbox values ('p1', 'pending'); insert into dbmesh_outbox values ('p2', 'pending'); insert into dbmesh_outbox values ('r1', 'needs_review');");
+  let metrics = ts_curl(auth, "http://127.0.0.1:" + str(port) + "/v1/metrics");
+  ts_require_contains(metrics, "\"name\":\"outbox_pending\",\"value\":2,\"threshold\":1", "provider metrics alerts");
+  ts_require_contains(metrics, "\"name\":\"outbox_needs_review\",\"value\":1,\"threshold\":1", "provider metrics alerts");
+  ts_sqlite(src, "delete from dbmesh_outbox");
+  metrics = ts_curl(auth, "http://127.0.0.1:" + str(port) + "/v1/metrics");
+  ts_require_contains(metrics, "\"alerts\":[]", "provider metrics alerts cleared");
+  ts_stop_provider(pid);
+
+  let sig_port = ts_free_port(port + 1);
+  ts_write(conf, provider_conf_text(src, sig_port,
+    "grant_secret=manifest-secret\nrequire_event_signature=1"));
+  let pid2 = ts_start_provider(exe, conf, out_log);
+  let _p2 = pid2;
+  ts_write(s_conf, sink_conf_text(sink, sig_port));
+  r = List[string]();
+  push(ref r, "outbox-add"); push(ref r, sink); push(ref r, "r2");
+  let ignored_r2 = ts_exe(exe, r, "", "outbox add r2");
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(sig_port)); push(ref r, sink); push(ref r, "secret");
+  let ignored_flush2 = ts_exe(exe, r, "", "outbox flush r2");
+  ts_require_contains(alerts_of(exe, s_conf), "outbox_needs_review", "needs_review alert");
+  ts_sqlite(sink, "update dbmesh_outbox set status = 'acked' where event_id = 'r2'");
+  ts_require(!text_contains(alerts_of(exe, s_conf), "outbox_needs_review"), "needs_review alert did not clear");
+  ts_stop_provider(pid2);
+  ts_cleanup();
+  print("ok");
+}

@@ -1,0 +1,131 @@
+#!/usr/bin/env seed
+// Local record + outbox commit atomically, duplicate replay and rollback on
+// failure (replaces local-write-e2e.sd and local-write-e2e.sd).
+
+import "std.os";
+import "support.sd";
+
+fn mkbody(event_id: string, etype: string, payload: string) -> string {
+  return "{\"event_id\":\"" + event_id + "\",\"type\":\"" + etype +
+    "\",\"payload\":" + ts_json_quote(payload) + "}";
+}
+
+fn run_lw(exe: string, sink: string, body: string, ref out: string, ref code: int) {
+  let a = List[string]();
+  push(ref a, exe); push(ref a, "local-write"); push(ref a, sink); push(ref a, body);
+  let err = "";
+  ts_run(a, "", ref out, ref err, ref code);
+  out = out + err;
+}
+
+fn rows(exe: string, sink: string) -> string {
+  let r = List[string]();
+  push(ref r, "dump"); push(ref r, sink);
+  return text_trim(ts_exe(exe, r, "", "rows"));
+}
+
+fn pending(exe: string, sink: string) -> string {
+  let r = List[string]();
+  push(ref r, "outbox-status"); push(ref r, sink);
+  return str(ts_int_field(ts_exe(exe, r, "", "pending"), "pending"));
+}
+
+fn inbox(exe: string, src: string) -> string {
+  let r = List[string]();
+  push(ref r, "inbox-count"); push(ref r, src);
+  return text_trim(ts_exe(exe, r, "", "inbox count"));
+}
+
+fn main() {
+  let a = args();
+  let root = ts_init("dbmesh-local-write-");
+  let seedc = ts_seedc_arg(a, 0);
+  let exe = ts_path("dbmesh");
+  let sink = ts_path("sink.db");
+  let src = ts_path("source.db");
+  ts_compile_dbmesh(root, seedc, exe);
+  let body = mkbody("e1", "item.create", "{\"id\":1,\"name\":\"alpha\",\"price\":\"10.00\"}");
+  let out = "";
+  let rc = 0;
+  run_lw(exe, sink, body, ref out, ref rc);
+  ts_require_eq(str(rc), "0", "commit rc");
+  ts_require_contains(out, "\"status\":\"applied\"", "commit");
+  ts_require_contains(out, "\"version\":1", "commit");
+  ts_require_eq(rows(exe, sink), "1|alpha|10.00|1", "row after commit");
+  ts_require_eq(pending(exe, sink), "1", "pending after commit");
+
+  out = ""; rc = 0;
+  run_lw(exe, sink, body, ref out, ref rc);
+  ts_require_eq(str(rc), "0", "replay rc");
+  ts_require_contains(out, "\"status\":\"duplicate\"", "replay");
+  ts_require_eq(rows(exe, sink), "1|alpha|10.00|1", "row after replay");
+  ts_require_eq(pending(exe, sink), "1", "pending after replay");
+
+  let body2 = mkbody("e1", "item.create", "{\"id\":1,\"name\":\"beta\",\"price\":\"20.00\"}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body2, ref out, ref rc);
+  ts_require_eq(str(rc), "1", "conflict rc");
+  ts_require_contains(out, "EVENT_ID_CONFLICT", "conflict");
+  ts_require_eq(rows(exe, sink), "1|alpha|10.00|1", "row after conflict");
+  ts_require_eq(pending(exe, sink), "1", "pending after conflict");
+
+  let body3 = mkbody("e9", "item.create", "{\"id\":9,\"name\":\"missing-price\"}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body3, ref out, ref rc);
+  ts_require_eq(str(rc), "1", "invalid payload rc");
+  ts_require_contains(out, "BAD_REQUEST", "invalid payload");
+  ts_require_eq(rows(exe, sink), "1|alpha|10.00|1", "row after invalid payload");
+  ts_require_eq(pending(exe, sink), "1", "pending after invalid payload");
+
+  ts_sqlite(sink, "create trigger force_outbox_fail before insert on dbmesh_outbox begin select raise(abort, 'forced'); end");
+  let body4 = mkbody("e2", "item.create", "{\"id\":2,\"name\":\"two\",\"price\":\"2.00\"}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body4, ref out, ref rc);
+  ts_require_eq(str(rc), "1", "outbox failure rc");
+  ts_require_contains(out, "\"error\":\"OUTBOX\"", "outbox failure");
+  ts_require_eq(rows(exe, sink), "1|alpha|10.00|1", "row after outbox failure");
+  ts_require_eq(pending(exe, sink), "1", "pending after outbox failure");
+  ts_sqlite(sink, "drop trigger force_outbox_fail");
+
+  let body5 = mkbody("e3", "item.update", "{\"id\":1,\"name\":\"alpha2\",\"price\":\"11.00\"}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body5, ref out, ref rc);
+  ts_require_eq(str(rc), "0", "update rc");
+  ts_require_contains(out, "\"status\":\"applied\"", "update");
+  ts_require_eq(rows(exe, sink), "1|alpha2|11.00|2", "row after update");
+  ts_require_eq(pending(exe, sink), "2", "pending after update");
+
+  let body6 = mkbody("e6", "item.delete", "{\"id\":99}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body6, ref out, ref rc);
+  ts_require_eq(str(rc), "1", "delete missing rc");
+  ts_require_contains(out, "NOT_FOUND", "delete missing");
+  ts_require_eq(pending(exe, sink), "2", "pending after delete missing");
+
+  let body7 = mkbody("e4", "item.delete", "{\"id\":1}");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body7, ref out, ref rc);
+  ts_require_eq(str(rc), "0", "delete rc");
+  ts_require_eq(rows(exe, sink), "", "row after delete");
+  ts_require_eq(pending(exe, sink), "3", "pending after delete");
+
+  let r = List[string]();
+  push(ref r, "seed"); push(ref r, src);
+  let ignored_seed = ts_exe(exe, r, "", "seed");
+  let port = ts_free_port(18680);
+  let conf = ts_path("provider.conf");
+  ts_write(conf, "kind=sqlite\nsqlite=" + src + "\nport=" + str(port) + "\ntoken=secret\n");
+  let p_pid = ts_start_provider(exe, conf, ts_path("provider.out"));
+  let _p = p_pid;
+  r = List[string]();
+  push(ref r, "outbox-flush"); push(ref r, str(port)); push(ref r, sink); push(ref r, "secret");
+  let ignored_flush = ts_exe(exe, r, "", "outbox flush");
+  ts_require_eq(inbox(exe, src), "3", "inbox before replay");
+  out = ""; rc = 0;
+  run_lw(exe, sink, body, ref out, ref rc);
+  ts_require_eq(str(rc), "0", "replay after flush rc");
+  ts_require_contains(out, "\"status\":\"duplicate\"", "replay after flush");
+  ts_require_eq(inbox(exe, src), "3", "inbox after replay");
+  ts_cleanup();
+  print("ok");
+}
