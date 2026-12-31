@@ -66,8 +66,8 @@ published datasets with a declared schema and declared operations.
 
 - Seed compiler **0.1.5-alpha or newer** (includes `clock_epoch_ms` and
   `sleep_ms`).
-- A `seed-libs` checkout as a sibling directory of `dbmesh` (imports use
-  `../../libs`).
+- `seed-libs` pinned at `v0.1.1` as a git dependency: run `seed pkg resolve`
+  and `seed pkg install` once (fetches `src/deps/seedlibs`).
 - Client libraries for the databases in use: SQLite, PostgreSQL (`libpq`) and/or
   MySQL/MariaDB (`libmysqlclient`/`libmariadb`).
 - OpenSSL 3 only for the mTLS proxy (`src/tls_proxy.sd`).
@@ -76,18 +76,11 @@ Per-system details are in [INSTALL.md](INSTALL.md).
 
 ## Quick start
 
-Workspace layout:
-
-```text
-workspace/
-  dbmesh/
-  libs/        # seed-libs
-```
-
 Build and run the first SQLite sync:
 
 ```sh
 cd dbmesh
+seed pkg resolve && seed pkg install
 seedc src/main.sd out/dbmesh
 ./out/dbmesh seed /tmp/source.db
 

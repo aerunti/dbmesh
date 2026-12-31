@@ -3,11 +3,11 @@
 // Terminates TLS 1.2+ with a server certificate, verifies a client certificate
 // against client_ca when configured, and forwards the HTTP request to a plain
 // loopback backend. Responses are returned over the TLS connection.
-import "../../libs/http/src/http.sd";
-import "../../libs/http/src/http_tls.sd";
-import "../../libs/net/src/net.sd";
-import "../../libs/text/src/text.sd";
-import "../../libs/fs/src/fs.sd";
+import "deps/seedlibs/http/src/http.sd";
+import "deps/seedlibs/http/src/http_tls.sd";
+import "deps/seedlibs/net/src/net.sd";
+import "deps/seedlibs/text/src/text.sd";
+import "deps/seedlibs/fs/src/fs.sd";
 
 struct ProxyConfig {
   listen_port: int;

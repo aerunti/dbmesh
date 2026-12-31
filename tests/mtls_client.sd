@@ -1,6 +1,6 @@
-import "../../libs/http/src/http.sd";
-import "../../libs/http/src/http_tls.sd";
-import "../../libs/net/src/net.sd";
+import "../src/deps/seedlibs/http/src/http.sd";
+import "../src/deps/seedlibs/http/src/http_tls.sd";
+import "../src/deps/seedlibs/net/src/net.sd";
 
 fn loopback() -> bytes {
   let address = buffer(4);

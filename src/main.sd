@@ -4,19 +4,19 @@
 // first executable slice: a read-only SQLite dataset exposed over HTTP, and a
 // consumer that snapshots it, follows changes and applies them to a local
 // SQLite database.
-import "../../libs/db/src/db.sd";
-import "../../libs/sqlite/src/sqlite.sd";
-import "../../libs/postgres/src/postgres.sd";
-import "../../libs/mysql/src/mysql.sd";
-import "../../libs/http/src/http.sd";
-import "../../libs/json/src/json.sd";
-import "../../libs/net/src/net.sd";
-import "../../libs/text/src/text.sd";
-import "../../libs/datetime/src/datetime.sd";
-import "../../libs/fs/src/fs.sd";
-import "../../libs/crypto/src/crypto.sd";
-import "../../libs/ed25519/src/ed25519.sd";
-import "../../libs/jwt/src/jwt.sd";
+import "deps/seedlibs/db/src/db.sd";
+import "deps/seedlibs/sqlite/src/sqlite.sd";
+import "deps/seedlibs/postgres/src/postgres.sd";
+import "deps/seedlibs/mysql/src/mysql.sd";
+import "deps/seedlibs/http/src/http.sd";
+import "deps/seedlibs/json/src/json.sd";
+import "deps/seedlibs/net/src/net.sd";
+import "deps/seedlibs/text/src/text.sd";
+import "deps/seedlibs/datetime/src/datetime.sd";
+import "deps/seedlibs/fs/src/fs.sd";
+import "deps/seedlibs/crypto/src/crypto.sd";
+import "deps/seedlibs/ed25519/src/ed25519.sd";
+import "deps/seedlibs/jwt/src/jwt.sd";
 
 const DBMESH_PAGE_SIZE = 100;
 
