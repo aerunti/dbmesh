@@ -306,7 +306,9 @@ json = "../../seed-libs/json"
 postgres = "../../seed-libs/postgres"
 ```
 
-In the installed project, the libs are vendored under `src/deps`.
+In the installed project, `seed-libs` is a pinned git dependency (`v0.1.1`):
+`seed pkg resolve` fetches it into `src/deps/seedlibs` and `seed.lock` pins
+every file hash (`src/deps/` is ignored by git; `seed.lock` is committed).
 
 ---
 
